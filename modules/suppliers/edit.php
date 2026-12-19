@@ -15,12 +15,12 @@ if (!$row) {
 if (is_post()) {
     $update = $pdo->prepare("UPDATE suppliers SET name = :name, phone = :phone, email = :email, address = :address, outstanding_balance = :outstanding_balance WHERE id = :id");
     $update->execute([
-        ':name' => $_POST['name'],
-        ':phone' => $_POST['phone'],
-        ':email' => $_POST['email'],
-        ':address' => $_POST['address'],
-        ':outstanding_balance' => $_POST['outstanding_balance'],
-        ':id' => $id
+        ':name'                => trim($_POST['name']),
+        ':phone'               => trim($_POST['phone']),
+        ':email'               => trim($_POST['email']),
+        ':address'             => trim($_POST['address']),
+        ':outstanding_balance' => (float)($_POST['outstanding_balance'] ?? 0),
+        ':id'                  => $id
     ]);
     redirect('index.php');
 }
@@ -29,32 +29,46 @@ $pageTitle = page_title('Edit Supplier');
 include __DIR__ . '/../../includes/header.php';
 include __DIR__ . '/../../includes/navbar.php';
 ?>
-<h3>Edit Supplier</h3>
-<div class="card"><div class="card-body">
-<form method="post">
 
-        <div class="mb-3">
-            <label class="form-label">Supplier Name</label>
-            <input type="text" name="name" class="form-control" value="<?= e($row['name'] ?? '') ?>" required>
-        </div>
-        <div class="mb-3">
-            <label class="form-label">Phone</label>
-            <input type="text" name="phone" class="form-control" value="<?= e($row['phone'] ?? '') ?>" required>
-        </div>
-        <div class="mb-3">
-            <label class="form-label">Email</label>
-            <input type="text" name="email" class="form-control" value="<?= e($row['email'] ?? '') ?>" required>
-        </div>
-        <div class="mb-3">
-            <label class="form-label">Address</label>
-            <input type="text" name="address" class="form-control" value="<?= e($row['address'] ?? '') ?>" required>
-        </div>
-        <div class="mb-3">
-            <label class="form-label">Outstanding Balance</label>
-            <input type="text" name="outstanding_balance" class="form-control" value="<?= e($row['outstanding_balance'] ?? '') ?>" required>
-        </div>
-    <button class="btn btn-primary">Update</button>
-    <a href="index.php" class="btn btn-secondary">Back</a>
-</form>
-</div></div>
+<div class="page-head">
+    <div>
+        <h1 class="page-head__title">Edit Supplier <span class="sku-chip">#<?= $id ?></span></h1>
+        <p class="page-head__sub">Update supplier contact details or balance</p>
+    </div>
+    <div class="page-head__actions">
+        <a href="index.php" class="btn btn-outline-secondary btn-sm">← Back to Suppliers</a>
+    </div>
+</div>
+
+<div class="card form-card">
+    <div class="card-body">
+        <form method="post" class="form-grid">
+            <div class="span-2">
+                <label class="form-label" for="supName">Supplier Name <span style="color:var(--danger)">*</span></label>
+                <input id="supName" type="text" name="name" class="form-control" value="<?= e($row['name'] ?? '') ?>" required autofocus>
+            </div>
+            <div>
+                <label class="form-label" for="supPhone">Phone <span style="color:var(--danger)">*</span></label>
+                <input id="supPhone" type="tel" name="phone" class="form-control mono" value="<?= e($row['phone'] ?? '') ?>" required>
+            </div>
+            <div>
+                <label class="form-label" for="supEmail">Email <span style="color:var(--danger)">*</span></label>
+                <input id="supEmail" type="email" name="email" class="form-control" value="<?= e($row['email'] ?? '') ?>" required>
+            </div>
+            <div class="span-2">
+                <label class="form-label" for="supAddress">Address <span style="color:var(--danger)">*</span></label>
+                <input id="supAddress" type="text" name="address" class="form-control" value="<?= e($row['address'] ?? '') ?>" required>
+            </div>
+            <div>
+                <label class="form-label" for="supBal">Outstanding Balance (<?= CURRENCY ?>) <span style="color:var(--danger)">*</span></label>
+                <input id="supBal" type="number" step="0.01" min="0" name="outstanding_balance" class="form-control mono" value="<?= e($row['outstanding_balance'] ?? '0.00') ?>" required>
+            </div>
+            <div class="span-2 form-actions">
+                <button type="submit" class="btn btn-primary">Update Supplier</button>
+                <a href="index.php" class="btn btn-secondary">Cancel</a>
+            </div>
+        </form>
+    </div>
+</div>
+
 <?php include __DIR__ . '/../../includes/footer.php'; ?>

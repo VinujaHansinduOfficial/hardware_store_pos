@@ -15,26 +15,40 @@ if (!$row) {
 if (is_post()) {
     $update = $pdo->prepare("UPDATE categories SET name = :name WHERE id = :id");
     $update->execute([
-        ':name' => $_POST['name'],
-        ':id' => $id
+        ':name' => trim($_POST['name']),
+        ':id'   => $id
     ]);
     redirect('index.php');
 }
 
-$pageTitle = page_title('Edit Categorie');
+$pageTitle = page_title('Edit Category');
 include __DIR__ . '/../../includes/header.php';
 include __DIR__ . '/../../includes/navbar.php';
 ?>
-<h3>Edit Categorie</h3>
-<div class="card"><div class="card-body">
-<form method="post">
 
-        <div class="mb-3">
-            <label class="form-label">Category Name</label>
-            <input type="text" name="name" class="form-control" value="<?= e($row['name'] ?? '') ?>" required>
-        </div>
-    <button class="btn btn-primary">Update</button>
-    <a href="index.php" class="btn btn-secondary">Back</a>
-</form>
-</div></div>
+<div class="page-head">
+    <div>
+        <h1 class="page-head__title">Edit Category <span class="sku-chip">#<?= $id ?></span></h1>
+        <p class="page-head__sub">Rename or update category details</p>
+    </div>
+    <div class="page-head__actions">
+        <a href="index.php" class="btn btn-outline-secondary btn-sm">← Back to Categories</a>
+    </div>
+</div>
+
+<div class="card form-card">
+    <div class="card-body">
+        <form method="post">
+            <div class="mb-3">
+                <label class="form-label" for="catName">Category Name <span style="color:var(--danger)">*</span></label>
+                <input id="catName" type="text" name="name" class="form-control" value="<?= e($row['name'] ?? '') ?>" required autofocus>
+            </div>
+            <div class="form-actions">
+                <button type="submit" class="btn btn-primary">Update Category</button>
+                <a href="index.php" class="btn btn-secondary">Cancel</a>
+            </div>
+        </form>
+    </div>
+</div>
+
 <?php include __DIR__ . '/../../includes/footer.php'; ?>

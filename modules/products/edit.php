@@ -10,7 +10,6 @@ $row = $stmt->fetch();
 
 if (!$row) { die('Product not found.'); }
 
-// Load dropdowns
 $categories    = $pdo->query("SELECT id, name FROM categories WHERE is_active = 1 ORDER BY name")->fetchAll();
 $subcategories = $pdo->query("SELECT id, category_id, name FROM subcategories WHERE is_active = 1 ORDER BY name")->fetchAll();
 $suppliers     = $pdo->query("SELECT id, name FROM suppliers WHERE is_active = 1 ORDER BY name")->fetchAll();
@@ -18,19 +17,18 @@ $suppliers     = $pdo->query("SELECT id, name FROM suppliers WHERE is_active = 1
 $errors = [];
 
 if (is_post()) {
-    $name          = trim($_POST['name'] ?? '');
-    $sku           = trim($_POST['sku'] ?? '');
-    $category_id   = (int)($_POST['category_id'] ?? 0) ?: null;
-    $subcategory_id= (int)($_POST['subcategory_id'] ?? 0) ?: null;
-    $supplier_id   = (int)($_POST['supplier_id'] ?? 0) ?: null;
-    $cost_price    = (float)($_POST['cost_price'] ?? 0);
-    $selling_price = (float)($_POST['selling_price'] ?? 0);
-    $stock_qty     = (float)($_POST['stock_qty'] ?? 0);
+    $name           = trim($_POST['name'] ?? '');
+    $sku            = trim($_POST['sku'] ?? '');
+    $category_id    = (int)($_POST['category_id'] ?? 0) ?: null;
+    $subcategory_id = (int)($_POST['subcategory_id'] ?? 0) ?: null;
+    $supplier_id    = (int)($_POST['supplier_id'] ?? 0) ?: null;
+    $cost_price     = (float)($_POST['cost_price'] ?? 0);
+    $selling_price  = (float)($_POST['selling_price'] ?? 0);
+    $stock_qty      = (float)($_POST['stock_qty'] ?? 0);
 
     if ($name === '') $errors[] = 'Product name is required.';
     if ($selling_price <= 0) $errors[] = 'Selling price must be greater than 0.';
 
-    // SKU uniqueness (exclude self)
     if ($sku !== '') {
         $chk = $pdo->prepare("SELECT id FROM products WHERE sku = ? AND id != ?");
         $chk->execute([$sku, $id]);
@@ -38,7 +36,6 @@ if (is_post()) {
     }
 
     if (empty($errors)) {
-        // Log price change if selling price changed
         if ((float)$row['selling_price'] !== $selling_price) {
             $pdo->prepare(
                 "INSERT INTO product_price_history (product_id, old_price, new_price) VALUES (?, ?, ?)"
@@ -64,7 +61,6 @@ if (is_post()) {
         ]);
         redirect('index.php');
     }
-    // On error, keep POST values
     $row = array_merge($row, $_POST);
 }
 
@@ -73,44 +69,48 @@ include __DIR__ . '/../../includes/header.php';
 include __DIR__ . '/../../includes/navbar.php';
 ?>
 
-<div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:18px;flex-wrap:wrap;gap:10px;">
-    <h3 style="margin:0;">Edit Product <span style="font-family:var(--font-mono);font-size:0.85rem;color:var(--muted);">#<?= $id ?></span></h3>
-    <a href="index.php" class="btn btn-secondary btn-sm">← Back to Products</a>
+<div class="page-head">
+    <div>
+        <h1 class="page-head__title">Edit Product <span class="sku-chip">#<?= $id ?></span></h1>
+        <p class="page-head__sub">Update pricing, inventory quantity, or supplier details</p>
+    </div>
+    <div class="page-head__actions">
+        <a href="price_history.php?id=<?= $id ?>" class="btn btn-outline-secondary btn-sm">Price History</a>
+        <a href="index.php" class="btn btn-outline-secondary btn-sm">← Back to Products</a>
+    </div>
 </div>
 
 <?php if (!empty($errors)): ?>
-<div class="alert alert-danger" style="margin-bottom:16px;">
-    <?php foreach ($errors as $err): ?>
-    <div>⚠ <?= e($err) ?></div>
-    <?php endforeach; ?>
+<div class="alert alert-danger" role="alert">
+    <div>
+        <?php foreach ($errors as $err): ?>
+        <div><?= e($err) ?></div>
+        <?php endforeach; ?>
+    </div>
 </div>
 <?php endif; ?>
 
-<div class="card">
+<div class="card form-card">
     <div class="card-body">
-        <form method="post" style="display:grid;grid-template-columns:1fr 1fr;gap:16px 24px;">
-
-            <!-- Product Name -->
-            <div class="mb-3" style="grid-column:1/3;">
-                <label class="form-label">Product Name <span style="color:var(--danger)">*</span></label>
-                <input type="text" name="name" class="form-control"
+        <form method="post" class="form-grid">
+            <div class="span-2">
+                <label class="form-label" for="prodName">Product Name <span style="color:var(--danger)">*</span></label>
+                <input id="prodName" type="text" name="name" class="form-control"
                        value="<?= e($row['name'] ?? '') ?>" required autofocus>
             </div>
 
-            <!-- SKU -->
-            <div class="mb-3">
-                <label class="form-label">SKU</label>
-                <input type="text" name="sku" class="form-control"
+            <div>
+                <label class="form-label" for="prodSku">SKU / Barcode</label>
+                <input id="prodSku" type="text" name="sku" class="form-control mono"
                        value="<?= e($row['sku'] ?? '') ?>">
             </div>
 
-            <!-- Category -->
-            <div class="mb-3">
-                <label class="form-label">Category</label>
+            <div>
+                <label class="form-label" for="categorySelect">Category</label>
                 <select name="category_id" class="form-select" id="categorySelect" onchange="filterSubcategories()">
                     <option value="">— None —</option>
                     <?php foreach ($categories as $cat): ?>
-                    <option value="<?= $cat['id'] ?>"
+                    <option value="<?= (int)$cat['id'] ?>"
                             <?= ((int)($row['category_id'] ?? 0) === (int)$cat['id']) ? 'selected' : '' ?>>
                         <?= e($cat['name']) ?>
                     </option>
@@ -118,14 +118,13 @@ include __DIR__ . '/../../includes/navbar.php';
                 </select>
             </div>
 
-            <!-- Subcategory -->
-            <div class="mb-3">
-                <label class="form-label">Subcategory</label>
+            <div>
+                <label class="form-label" for="subcategorySelect">Subcategory</label>
                 <select name="subcategory_id" class="form-select" id="subcategorySelect">
                     <option value="">— None —</option>
                     <?php foreach ($subcategories as $sub): ?>
-                    <option value="<?= $sub['id'] ?>"
-                            data-cat="<?= $sub['category_id'] ?>"
+                    <option value="<?= (int)$sub['id'] ?>"
+                            data-cat="<?= (int)$sub['category_id'] ?>"
                             <?= ((int)($row['subcategory_id'] ?? 0) === (int)$sub['id']) ? 'selected' : '' ?>>
                         <?= e($sub['name']) ?>
                     </option>
@@ -133,13 +132,12 @@ include __DIR__ . '/../../includes/navbar.php';
                 </select>
             </div>
 
-            <!-- Supplier -->
-            <div class="mb-3">
-                <label class="form-label">Supplier</label>
-                <select name="supplier_id" class="form-select">
+            <div>
+                <label class="form-label" for="prodSupplier">Supplier</label>
+                <select id="prodSupplier" name="supplier_id" class="form-select">
                     <option value="">— None —</option>
                     <?php foreach ($suppliers as $sup): ?>
-                    <option value="<?= $sup['id'] ?>"
+                    <option value="<?= (int)$sup['id'] ?>"
                             <?= ((int)($row['supplier_id'] ?? 0) === (int)$sup['id']) ? 'selected' : '' ?>>
                         <?= e($sup['name']) ?>
                     </option>
@@ -147,35 +145,29 @@ include __DIR__ . '/../../includes/navbar.php';
                 </select>
             </div>
 
-            <!-- Stock Qty -->
-            <div class="mb-3">
-                <label class="form-label">Stock Qty</label>
-                <input type="number" name="stock_qty" class="form-control"
+            <div>
+                <label class="form-label" for="prodStock">Stock Qty</label>
+                <input id="prodStock" type="number" name="stock_qty" class="form-control mono"
                        value="<?= e($row['stock_qty'] ?? '0') ?>" min="0" step="0.01">
             </div>
 
-            <!-- Cost Price -->
-            <div class="mb-3">
-                <label class="form-label">Cost Price</label>
-                <input type="number" name="cost_price" class="form-control"
+            <div>
+                <label class="form-label" for="prodCost">Cost Price (<?= CURRENCY ?>)</label>
+                <input id="prodCost" type="number" name="cost_price" class="form-control mono"
                        value="<?= e($row['cost_price'] ?? '0.00') ?>" min="0" step="0.01">
             </div>
 
-            <!-- Selling Price -->
-            <div class="mb-3">
-                <label class="form-label">Selling Price <span style="color:var(--danger)">*</span></label>
-                <input type="number" name="selling_price" class="form-control"
+            <div>
+                <label class="form-label" for="prodSell">Selling Price (<?= CURRENCY ?>) <span style="color:var(--danger)">*</span></label>
+                <input id="prodSell" type="number" name="selling_price" class="form-control mono"
                        value="<?= e($row['selling_price'] ?? '0.00') ?>" min="0.01" step="0.01" required>
-                <small style="color:var(--muted);font-size:0.75rem;">Price changes are logged automatically.</small>
+                <small class="form-hint">Price changes are logged automatically.</small>
             </div>
 
-            <!-- Buttons -->
-            <div style="grid-column:1/3;display:flex;gap:10px;padding-top:4px;">
-                <button type="submit" class="btn btn-primary">💾 Update Product</button>
+            <div class="span-2 form-actions">
+                <button type="submit" class="btn btn-primary">Update Product</button>
                 <a href="index.php" class="btn btn-secondary">Cancel</a>
-                <a href="price_history.php?id=<?= $id ?>" class="btn btn-outline-secondary btn-sm" style="margin-left:auto;">📈 Price History</a>
             </div>
-
         </form>
     </div>
 </div>
@@ -186,10 +178,10 @@ function filterSubcategories() {
     const opts  = document.querySelectorAll('#subcategorySelect option');
     opts.forEach(opt => {
         if (!opt.value) return;
-        opt.style.display = (!catId || opt.dataset.cat === catId) ? '' : 'none';
+        opt.hidden = Boolean(catId && opt.dataset.cat !== catId);
     });
     const sel = document.getElementById('subcategorySelect');
-    if (sel.selectedOptions[0] && sel.selectedOptions[0].style.display === 'none') {
+    if (sel.selectedOptions[0] && sel.selectedOptions[0].hidden) {
         sel.value = '';
     }
 }

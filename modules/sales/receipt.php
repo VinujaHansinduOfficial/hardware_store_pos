@@ -298,17 +298,17 @@ include __DIR__ . '/../../includes/navbar.php';
 </style>
 
 <!-- Page header -->
-<div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:18px;flex-wrap:wrap;gap:10px;">
+<div class="page-head">
     <div>
-        <h3 style="margin:0;">
+        <h1 class="page-head__title">
             Receipt
-            <span style="font-family:var(--font-mono);font-size:0.9rem;color:var(--muted);">#<?= str_pad($sale_id, 5, '0', STR_PAD_LEFT) ?></span>
-        </h3>
-        <p style="color:var(--muted);font-size:0.8rem;font-family:var(--font-mono);margin:3px 0 0;">
-            <?= date('D, d M Y · H:i A', strtotime($sale['sale_date'])) ?>
-        </p>
+            <span class="sku-chip" style="font-size:0.9rem;">#<?= str_pad($sale_id, 5, '0', STR_PAD_LEFT) ?></span>
+        </h1>
+        <p class="page-head__sub mono"><?= date('D, d M Y · h:i A', strtotime($sale['sale_date'])) ?></p>
     </div>
-    <a href="pos.php" class="btn btn-secondary btn-sm">← New Sale</a>
+    <div class="page-head__actions">
+        <a href="pos.php" class="btn btn-outline-secondary btn-sm">← New Sale</a>
+    </div>
 </div>
 
 <div class="receipt-page">
@@ -516,14 +516,13 @@ function browserPrint() {
 <!-- Browser print styles -->
 <style>
 @media print {
-    .navbar, .footer, .action-panel,
-    h3, p[style*="color:var(--muted)"],
+    .site-header, .site-footer, .page-head, .action-panel,
     .btn { display: none !important; }
 
     body { background: #fff !important; }
     body::before { display: none !important; }
 
-    .container.py-4 { padding: 0 !important; }
+    .app-main { padding: 0 !important; }
     .receipt-page { display: block !important; }
 
     .receipt-preview {

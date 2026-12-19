@@ -31,4 +31,20 @@ function active_badge($status) {
         ? '<span class="badge bg-success">Active</span>'
         : '<span class="badge bg-secondary">Inactive</span>';
 }
+
+function format_money($amount): string {
+    return CURRENCY . ' ' . number_format((float)$amount, 2);
+}
+
+function stock_badge($qty): string {
+    $q = (float)$qty;
+    $formatted = rtrim(rtrim(number_format($q, 2), '0'), '.');
+    if ($q <= 0) {
+        return '<span class="status-badge status-badge--danger">Out (' . $formatted . ')</span>';
+    }
+    if ($q <= 5) {
+        return '<span class="status-badge status-badge--warning">Low (' . $formatted . ')</span>';
+    }
+    return '<span class="status-badge status-badge--success">' . $formatted . ' in stock</span>';
+}
 ?>

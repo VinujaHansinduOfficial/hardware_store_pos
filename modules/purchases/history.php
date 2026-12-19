@@ -39,7 +39,7 @@ if ($date_to !== '') {
 
 $whereSQL = implode(' AND ', $where);
 
-$sales = $pdo->prepare("
+$salesStmt = $pdo->prepare("
     SELECT s.*,
            c.name  AS customer_name,
            c.phone AS customer_phone,
@@ -50,15 +50,14 @@ $sales = $pdo->prepare("
     ORDER  BY s.sale_date DESC
     LIMIT  500
 ");
-$sales->execute($params);
-$sales = $sales->fetchAll();
+$salesStmt->execute($params);
+$sales = $salesStmt->fetchAll();
 
-// ── Summary totals for filtered results ───────────────────
 $total_sales   = count($sales);
 $total_revenue = array_sum(array_column($sales, 'net_amount'));
 $total_disc    = array_sum(array_column($sales, 'bill_discount'));
+$has_filters   = ($search !== '' || $status !== '' || $payment !== '' || $date_from !== '' || $date_to !== '');
 
-// ── Distinct payment methods for filter dropdown ──────────
 $methods = $pdo->query("SELECT DISTINCT payment_method FROM sales ORDER BY payment_method")->fetchAll(PDO::FETCH_COLUMN);
 
 include __DIR__ . '/../../includes/header.php';
@@ -66,286 +65,127 @@ include __DIR__ . '/../../includes/navbar.php';
 ?>
 
 <style>
-.sh-header {
-    display: flex;
-    justify-content: space-between;
-    align-items: flex-start;
-    gap: 16px;
-    margin-bottom: 20px;
-    flex-wrap: wrap;
-}
-.sh-title h3 { margin: 0; font-family: var(--font-display); font-size: 1.5rem; }
-.sh-title p  { margin: 4px 0 0; color: var(--muted); font-size: 0.85rem; }
-
-.sh-summary {
+.filter-form {
     display: grid;
-    grid-template-columns: repeat(3, 1fr);
+    grid-template-columns: 1.5fr repeat(4, minmax(120px, 1fr)) auto;
     gap: 12px;
-    margin-bottom: 20px;
+    align-items: end;
 }
-.sh-card {
-    background: var(--surface);
-    border: 1px solid var(--border);
-    border-radius: var(--radius);
-    padding: 14px 18px;
-    box-shadow: var(--shadow-sm);
+@media (max-width: 1024px) {
+    .filter-form { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
-.sh-card-label {
-    font-size: 0.7rem;
-    font-weight: 700;
-    letter-spacing: 0.08em;
-    text-transform: uppercase;
-    color: var(--muted);
-    margin-bottom: 4px;
+@media (max-width: 560px) {
+    .filter-form { grid-template-columns: 1fr; }
 }
-.sh-card-value {
-    font-family: var(--font-display);
-    font-size: 1.45rem;
-    font-weight: 700;
-    color: var(--dark);
-}
-.sh-card-value.accent { color: var(--primary); }
-.sh-card-value.disc   { color: var(--danger);  }
-
-.sh-filters {
-    background: var(--surface);
-    border: 1px solid var(--border);
-    border-radius: var(--radius);
-    padding: 14px 16px;
-    margin-bottom: 16px;
-    box-shadow: var(--shadow-sm);
-}
-.sh-filters form {
-    display: flex;
-    flex-wrap: wrap;
-    gap: 10px;
-    align-items: flex-end;
-}
-.sh-filters .form-group { display: flex; flex-direction: column; gap: 4px; }
-.sh-filters label { font-size: 0.72rem; font-weight: 700; text-transform: uppercase; letter-spacing: 0.07em; color: var(--muted); }
-.sh-filters input,
-.sh-filters select {
-    height: 36px;
-    border: 1.5px solid var(--border);
-    border-radius: var(--radius-sm);
-    padding: 0 10px;
-    font-family: var(--font-body);
-    font-size: 0.85rem;
-    background: var(--bg);
-    color: var(--dark);
-    outline: none;
-    transition: border-color var(--trans);
-}
-.sh-filters input:focus,
-.sh-filters select:focus { border-color: var(--primary); background: #fff; }
-.sh-filters input[name="search"] { min-width: 200px; }
-.sh-filters .filter-actions { display: flex; gap: 8px; }
-.sh-filters .btn-filter {
-    height: 36px;
-    padding: 0 16px;
-    border-radius: var(--radius-sm);
-    border: none;
-    font-family: var(--font-body);
-    font-weight: 700;
-    font-size: 0.85rem;
-    cursor: pointer;
-    transition: all var(--trans);
-    text-decoration: none;
-    display: inline-flex;
-    align-items: center;
-    gap: 6px;
-}
-.sh-filters .btn-filter.primary  { background: var(--primary); color: #fff; }
-.sh-filters .btn-filter.primary:hover { background: var(--primary-dark); }
-.sh-filters .btn-filter.reset    { background: var(--bg-2); color: var(--dark); border: 1.5px solid var(--border); }
-.sh-filters .btn-filter.reset:hover { border-color: var(--muted); }
-
-.sh-table-wrap {
-    background: var(--surface);
-    border: 1px solid var(--border);
-    border-radius: var(--radius);
-    box-shadow: var(--shadow-sm);
-    overflow: hidden;
-}
-.sh-table {
-    width: 100%;
-    border-collapse: collapse;
-    font-size: 0.88rem;
-}
-.sh-table thead th {
-    background: var(--bg-2);
-    padding: 10px 14px;
-    text-align: left;
-    font-size: 0.7rem;
-    font-weight: 700;
-    letter-spacing: 0.08em;
-    text-transform: uppercase;
-    color: var(--muted);
-    border-bottom: 1px solid var(--border);
-    white-space: nowrap;
-}
-.sh-table tbody tr { border-bottom: 1px solid var(--border); transition: background var(--trans); }
-.sh-table tbody tr:last-child { border-bottom: none; }
-.sh-table tbody tr:hover { background: var(--primary-light); }
-.sh-table tbody td { padding: 10px 14px; vertical-align: middle; }
-
-.sale-id { font-family: var(--font-mono); font-size: 0.82rem; font-weight: 700; color: var(--primary); }
-.customer-name { font-weight: 600; }
-.customer-phone { font-size: 0.78rem; color: var(--muted); margin-top: 1px; }
-.amount-cell { font-family: var(--font-mono); font-weight: 700; text-align: right; }
-.amount-muted { font-size: 0.78rem; color: var(--muted); text-align: right; font-family: var(--font-mono); }
-.sale-date-main { font-weight: 600; }
-.sale-date-time { font-size: 0.78rem; color: var(--muted); }
-
-.status-pill {
-    display: inline-block;
-    padding: 2px 9px;
-    border-radius: 20px;
-    font-size: 0.7rem;
-    font-weight: 700;
-    text-transform: uppercase;
-    letter-spacing: 0.06em;
-}
-.status-completed   { background: #d1fae5; color: #065f46; }
-.status-outstanding { background: #fef3c7; color: #92400e; }
-.status-refunded    { background: #fee2e2; color: #991b1b; }
-.status-voided      { background: #f3f4f6; color: #6b7280; }
-
-.pay-badge {
-    display: inline-block;
-    padding: 2px 9px;
-    border-radius: 20px;
-    font-size: 0.7rem;
-    font-weight: 700;
-    background: var(--bg-2);
-    color: var(--muted);
-    border: 1px solid var(--border);
-}
-
-.sh-actions { display: flex; gap: 6px; align-items: center; }
-.sh-btn {
-    display: inline-flex;
-    align-items: center;
-    gap: 5px;
-    padding: 5px 11px;
-    border-radius: var(--radius-sm);
-    border: 1.5px solid var(--border);
-    background: var(--surface);
-    font-family: var(--font-body);
-    font-size: 0.78rem;
-    font-weight: 700;
-    color: var(--dark);
-    text-decoration: none;
-    cursor: pointer;
-    transition: all var(--trans);
-    white-space: nowrap;
-}
-.sh-btn:hover { border-color: var(--primary); background: var(--primary-light); color: var(--dark); }
-.sh-btn.print-btn { background: var(--dark); border-color: var(--dark); color: #fff; }
-.sh-btn.print-btn:hover { background: #333; color: #fff; }
-
-.sh-empty { text-align: center; padding: 60px 20px; color: var(--muted); }
-.sh-empty .sh-empty-icon { font-size: 2.5rem; margin-bottom: 10px; }
-.sh-empty p { margin: 0; font-size: 0.95rem; }
-
-.sh-results-bar {
-    display: flex;
-    justify-content: space-between;
-    align-items: center;
-    padding: 8px 14px;
-    background: var(--bg-2);
-    border-bottom: 1px solid var(--border);
-    font-size: 0.78rem;
-    color: var(--muted);
-    font-weight: 600;
-}
-
-@media (max-width: 900px) { .sh-summary { grid-template-columns: 1fr 1fr; } }
-@media (max-width: 600px) { .sh-summary { grid-template-columns: 1fr; } .sh-filters form { flex-direction: column; } }
 </style>
 
 <!-- Page header -->
-<div class="sh-header">
-    <div class="sh-title">
-        <h3>Sales History</h3>
-        <p>Browse, search, and print receipts for all recorded sales</p>
+<div class="page-head">
+    <div>
+        <h1 class="page-head__title">Sales History</h1>
+        <p class="page-head__sub">Browse, filter, and reprint receipts for recorded sales</p>
+    </div>
+    <div class="page-head__actions">
+        <a href="<?= BASE_URL ?>/modules/sales/pos.php" class="btn btn-primary">New Sale</a>
     </div>
 </div>
 
-<!-- Summary cards -->
-<div class="sh-summary">
-    <div class="sh-card">
-        <div class="sh-card-label">Total Sales</div>
-        <div class="sh-card-value"><?= number_format($total_sales) ?></div>
+<!-- Summary KPIs -->
+<section class="kpi-grid" aria-label="Filtered sales summary">
+    <div class="kpi-card kpi-card--info">
+        <div>
+            <div class="kpi-card__label">Total Sales</div>
+            <div class="kpi-card__value"><?= number_format($total_sales) ?></div>
+            <div class="kpi-card__meta"><?= $has_filters ? 'Matching active filters' : 'Latest 500 records' ?></div>
+        </div>
     </div>
-    <div class="sh-card">
-        <div class="sh-card-label">Total Revenue</div>
-        <div class="sh-card-value accent"><?= CURRENCY ?> <?= number_format($total_revenue, 2) ?></div>
+    <div class="kpi-card kpi-card--primary">
+        <div>
+            <div class="kpi-card__label">Total Revenue</div>
+            <div class="kpi-card__value" style="color:var(--primary);"><?= format_money($total_revenue) ?></div>
+            <div class="kpi-card__meta">Net collected / billed</div>
+        </div>
     </div>
-    <div class="sh-card">
-        <div class="sh-card-label">Total Discounts Given</div>
-        <div class="sh-card-value disc"><?= CURRENCY ?> <?= number_format($total_disc, 2) ?></div>
+    <div class="kpi-card kpi-card--danger">
+        <div>
+            <div class="kpi-card__label">Bill Discounts</div>
+            <div class="kpi-card__value" style="color:var(--danger);"><?= format_money($total_disc) ?></div>
+            <div class="kpi-card__meta">Total bill-level discounts</div>
+        </div>
     </div>
-</div>
+</section>
 
 <!-- Filters -->
-<div class="sh-filters">
-    <form method="get">
-        <div class="form-group">
-            <label>Search</label>
-            <input type="text" name="search" value="<?= e($search) ?>" placeholder="Sale ID, customer name or phone…">
-        </div>
-        <div class="form-group">
-            <label>Status</label>
-            <select name="status">
-                <option value="">All</option>
-                <option value="completed"   <?= $status === 'completed'   ? 'selected' : '' ?>>Completed</option>
-                <option value="outstanding" <?= $status === 'outstanding' ? 'selected' : '' ?>>Outstanding</option>
-                <option value="refunded"    <?= $status === 'refunded'    ? 'selected' : '' ?>>Refunded</option>
-                <option value="voided"      <?= $status === 'voided'      ? 'selected' : '' ?>>Voided</option>
-            </select>
-        </div>
-        <div class="form-group">
-            <label>Payment</label>
-            <select name="payment">
-                <option value="">All</option>
-                <?php foreach ($methods as $m): ?>
-                <option value="<?= e($m) ?>" <?= $payment === $m ? 'selected' : '' ?>><?= e($m) ?></option>
-                <?php endforeach; ?>
-            </select>
-        </div>
-        <div class="form-group">
-            <label>From</label>
-            <input type="date" name="date_from" value="<?= e($date_from) ?>">
-        </div>
-        <div class="form-group">
-            <label>To</label>
-            <input type="date" name="date_to" value="<?= e($date_to) ?>">
-        </div>
-        <div class="form-group filter-actions">
-            <button type="submit" class="btn-filter primary">🔍 Filter</button>
-            <a href="history.php" class="btn-filter reset">✕ Reset</a>
-        </div>
-    </form>
-</div>
+<section class="card" style="margin-block-end:18px;" aria-label="Filter sales">
+    <div class="card-body">
+        <form method="get" class="filter-form">
+            <div>
+                <label class="form-label" for="shSearch">Search</label>
+                <input id="shSearch" type="search" name="search" class="form-control" value="<?= e($search) ?>" placeholder="Sale ID, customer or phone…">
+            </div>
+            <div>
+                <label class="form-label" for="shStatus">Status</label>
+                <select id="shStatus" name="status" class="form-select">
+                    <option value="">All Statuses</option>
+                    <option value="completed"   <?= $status === 'completed'   ? 'selected' : '' ?>>Completed</option>
+                    <option value="outstanding" <?= $status === 'outstanding' ? 'selected' : '' ?>>Outstanding</option>
+                    <option value="refunded"    <?= $status === 'refunded'    ? 'selected' : '' ?>>Refunded</option>
+                    <option value="voided"      <?= $status === 'voided'      ? 'selected' : '' ?>>Voided</option>
+                </select>
+            </div>
+            <div>
+                <label class="form-label" for="shPayment">Payment</label>
+                <select id="shPayment" name="payment" class="form-select">
+                    <option value="">All Methods</option>
+                    <?php foreach ($methods as $m): ?>
+                    <option value="<?= e($m) ?>" <?= $payment === $m ? 'selected' : '' ?>><?= e($m) ?></option>
+                    <?php endforeach; ?>
+                </select>
+            </div>
+            <div>
+                <label class="form-label" for="shFrom">From</label>
+                <input id="shFrom" type="date" name="date_from" class="form-control" value="<?= e($date_from) ?>">
+            </div>
+            <div>
+                <label class="form-label" for="shTo">To</label>
+                <input id="shTo" type="date" name="date_to" class="form-control" value="<?= e($date_to) ?>">
+            </div>
+            <div class="module-actions">
+                <button type="submit" class="btn btn-primary">Filter</button>
+                <?php if ($has_filters): ?>
+                <a href="history.php" class="btn btn-secondary">Reset</a>
+                <?php endif; ?>
+            </div>
+        </form>
+    </div>
+</section>
 
-<!-- Table -->
-<div class="sh-table-wrap">
-    <div class="sh-results-bar">
-        <span>Showing <strong><?= number_format(count($sales)) ?></strong> sale<?= count($sales) != 1 ? 's' : '' ?><?= ($search || $status || $payment || $date_from || $date_to) ? ' (filtered)' : '' ?></span>
-        <?php if (count($sales) === 500): ?>
-        <span style="color:var(--warning);">⚠ Results capped at 500 — use filters to narrow down.</span>
+<!-- Sales Table -->
+<section class="card" aria-labelledby="salesHistoryHeading">
+    <div class="card-header">
+        <h2 class="card-header__title" id="salesHistoryHeading">
+            Recorded Sales
+            <span class="toolbar-meta" style="margin-inline-start:8px;"><?= number_format($total_sales) ?> result<?= $total_sales === 1 ? '' : 's' ?></span>
+        </h2>
+        <?php if ($total_sales === 500): ?>
+        <span class="status-badge status-badge--warning">Capped at 500 — narrow filters</span>
         <?php endif; ?>
     </div>
 
     <?php if (empty($sales)): ?>
-    <div class="sh-empty">
-        <div class="sh-empty-icon">🧾</div>
-        <p>No sales found<?= ($search || $status || $payment || $date_from || $date_to) ? ' matching your filters' : '' ?>.</p>
+    <div class="empty-state">
+        <div class="empty-state__icon" aria-hidden="true">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M14 2H6a2 2 0 00-2 2v16a2 2 0 002 2h12a2 2 0 002-2V8z"/><polyline points="14 2 14 8 20 8"/></svg>
+        </div>
+        <div class="empty-state__title">No sales found</div>
+        <div class="empty-state__desc"><?= $has_filters ? 'Try clearing or adjusting your search filters.' : 'No sales have been recorded yet.' ?></div>
+        <?php if ($has_filters): ?>
+        <a href="history.php" class="btn btn-secondary btn-sm">Clear Filters</a>
+        <?php endif; ?>
     </div>
     <?php else: ?>
-    <div class="table-responsive">
-        <table class="sh-table">
+    <div class="table-responsive" tabindex="0" role="region" aria-labelledby="salesHistoryHeading">
+        <table class="table table-stack">
             <thead>
                 <tr>
                     <th>Sale #</th>
@@ -354,55 +194,47 @@ include __DIR__ . '/../../includes/navbar.php';
                     <th style="text-align:center;">Items</th>
                     <th>Payment</th>
                     <th>Status</th>
-                    <th style="text-align:right;">Discount</th>
-                    <th style="text-align:right;">Total</th>
+                    <th style="text-align:end;">Discount</th>
+                    <th style="text-align:end;">Total</th>
                     <th>Actions</th>
                 </tr>
             </thead>
             <tbody>
-                <?php foreach ($sales as $sale): ?>
+                <?php foreach ($sales as $sale):
+                    $st = strtolower($sale['status'] ?? 'completed');
+                    $stClass = $st === 'completed' ? 'status-badge--success'
+                             : ($st === 'outstanding' ? 'status-badge--warning'
+                             : ($st === 'refunded' ? 'status-badge--danger' : 'status-badge--muted'));
+                ?>
                 <tr>
-                    <td>
-                        <span class="sale-id">#<?= str_pad($sale['id'], 5, '0', STR_PAD_LEFT) ?></span>
+                    <td data-label="Sale #">
+                        <span class="mono cell-primary" style="color:var(--primary);">#<?= str_pad($sale['id'], 5, '0', STR_PAD_LEFT) ?></span>
                     </td>
-                    <td>
-                        <div class="sale-date-main"><?= date('d M Y', strtotime($sale['sale_date'])) ?></div>
-                        <div class="sale-date-time"><?= date('H:i A', strtotime($sale['sale_date'])) ?></div>
+                    <td data-label="Date">
+                        <div class="cell-primary"><?= date('d M Y', strtotime($sale['sale_date'])) ?></div>
+                        <div class="cell-sub mono"><?= date('h:i A', strtotime($sale['sale_date'])) ?></div>
                     </td>
-                    <td>
+                    <td data-label="Customer">
                         <?php if ($sale['customer_name']): ?>
-                            <div class="customer-name"><?= e($sale['customer_name']) ?></div>
+                            <div class="cell-primary"><?= e($sale['customer_name']) ?></div>
                             <?php if ($sale['customer_phone']): ?>
-                            <div class="customer-phone"><?= e($sale['customer_phone']) ?></div>
+                            <div class="cell-sub mono"><?= e($sale['customer_phone']) ?></div>
                             <?php endif; ?>
                         <?php else: ?>
-                            <span style="color:var(--muted);font-size:0.83rem;">Walk-in</span>
+                            <span style="color:var(--muted);">Walk-in</span>
                         <?php endif; ?>
                     </td>
-                    <td style="text-align:center;"><?= (int)$sale['item_count'] ?></td>
-                    <td><span class="pay-badge"><?= e($sale['payment_method']) ?></span></td>
-                    <td>
-                        <span class="status-pill status-<?= e($sale['status']) ?>">
-                            <?= ucfirst(e($sale['status'])) ?>
-                        </span>
+                    <td data-label="Items" style="text-align:center;" class="mono"><?= (int)$sale['item_count'] ?></td>
+                    <td data-label="Payment"><span class="sku-chip"><?= e($sale['payment_method']) ?></span></td>
+                    <td data-label="Status"><span class="status-badge <?= $stClass ?>"><?= ucfirst(e($st)) ?></span></td>
+                    <td data-label="Discount" class="cell-num" style="color:var(--muted);">
+                        <?= $sale['bill_discount'] > 0 ? '− ' . format_money($sale['bill_discount']) : '—' ?>
                     </td>
-                    <td class="amount-muted">
-                        <?= $sale['bill_discount'] > 0
-                            ? '− ' . CURRENCY . ' ' . number_format($sale['bill_discount'], 2)
-                            : '—' ?>
-                    </td>
-                    <td class="amount-cell"><?= CURRENCY ?> <?= number_format($sale['net_amount'], 2) ?></td>
-                    <td>
-                        <div class="sh-actions">
-                            <a class="sh-btn"
-                               href="<?= BASE_URL ?>/modules/sales/receipt.php?sale_id=<?= (int)$sale['id'] ?>">
-                                🧾 View
-                            </a>
-                            <a class="sh-btn print-btn"
-                               href="<?= BASE_URL ?>/print/receipt_80mm.php?sale_id=<?= (int)$sale['id'] ?>"
-                               target="_blank">
-                                🖨️ Print
-                            </a>
+                    <td data-label="Total" class="cell-num cell-primary"><?= format_money($sale['net_amount']) ?></td>
+                    <td data-label="Actions">
+                        <div class="module-actions">
+                            <a class="btn btn-sm btn-outline-secondary" href="<?= BASE_URL ?>/modules/sales/receipt.php?sale_id=<?= (int)$sale['id'] ?>">Receipt</a>
+                            <a class="btn btn-sm btn-dark" href="<?= BASE_URL ?>/print/receipt_80mm.php?sale_id=<?= (int)$sale['id'] ?>" target="_blank">Print 80mm</a>
                         </div>
                     </td>
                 </tr>
@@ -411,6 +243,6 @@ include __DIR__ . '/../../includes/navbar.php';
         </table>
     </div>
     <?php endif; ?>
-</div>
+</section>
 
 <?php include __DIR__ . '/../../includes/footer.php'; ?>

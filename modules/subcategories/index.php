@@ -2,34 +2,85 @@
 require_once __DIR__ . '/../../config/config.php';
 require_once __DIR__ . '/../../config/database.php';
 require_once __DIR__ . '/../../includes/helpers.php';
+
 $pageTitle = page_title('Subcategories');
-$rows = $pdo->query("SELECT * FROM subcategories ORDER BY id DESC")->fetchAll();
+$rows = $pdo->query("
+    SELECT sc.*, c.name AS category_name
+    FROM subcategories sc
+    LEFT JOIN categories c ON c.id = sc.category_id
+    ORDER BY sc.id DESC
+")->fetchAll();
+
+$totalCount = count($rows);
+
 include __DIR__ . '/../../includes/header.php';
 include __DIR__ . '/../../includes/navbar.php';
 ?>
-<div class="d-flex justify-content-between align-items-center mb-3">
-    <h3>Subcategories</h3>
-    <a href="add.php" class="btn btn-primary">Add New</a>
+
+<div class="page-head">
+    <div>
+        <h1 class="page-head__title">Subcategories</h1>
+        <p class="page-head__sub">Group hardware items within parent categories</p>
+    </div>
+    <div class="page-head__actions">
+        <a href="add.php" class="btn btn-primary">
+            <svg viewBox="0 0 20 20" fill="currentColor" aria-hidden="true"><path fill-rule="evenodd" d="M10 3a1 1 0 011 1v5h5a1 1 0 110 2h-5v5a1 1 0 11-2 0v-5H4a1 1 0 110-2h5V4a1 1 0 011-1z" clip-rule="evenodd"/></svg>
+            Add Subcategory
+        </a>
+    </div>
 </div>
 
-<div class="card">
-    <div class="card-body table-responsive">
-        <table class="table table-bordered table-striped">
-            <thead><tr><th>ID</th><th>category_id</th><th>name</th><th>Status</th><th>Actions</th></tr></thead>
+<section class="card" aria-label="Subcategories list">
+    <div class="table-toolbar">
+        <div class="search-field">
+            <svg class="search-field__icon" viewBox="0 0 20 20" fill="currentColor" aria-hidden="true"><path fill-rule="evenodd" d="M8 4a4 4 0 100 8 4 4 0 000-8zM2 8a6 6 0 1110.89 3.476l4.817 4.817a1 1 0 01-1.414 1.414l-4.816-4.816A6 6 0 012 8z" clip-rule="evenodd"/></svg>
+            <input type="search" class="form-control" placeholder="Search subcategories or parent category…" data-table-search="subcategoriesTable" data-count-target="subcategoriesCount" aria-label="Search subcategories">
+        </div>
+        <span class="toolbar-meta" id="subcategoriesCount"><?= $totalCount ?> of <?= $totalCount ?></span>
+    </div>
+
+    <?php if (empty($rows)): ?>
+    <div class="empty-state">
+        <div class="empty-state__title">No subcategories yet</div>
+        <div class="empty-state__desc">Add subcategories to keep large hardware departments tidy.</div>
+        <a href="add.php" class="btn btn-primary btn-sm">Add Subcategory</a>
+    </div>
+    <?php else: ?>
+    <div class="table-responsive" tabindex="0" role="region" aria-label="Subcategories table">
+        <table class="table table-stack" id="subcategoriesTable">
+            <thead>
+                <tr>
+                    <th>ID</th>
+                    <th>Subcategory Name</th>
+                    <th>Parent Category</th>
+                    <th>Status</th>
+                    <th>Actions</th>
+                </tr>
+            </thead>
             <tbody>
                 <?php foreach ($rows as $row): ?>
-                <tr>
-                    <td><?= (int)$row['id'] ?></td>
-                    <td><?= e($row['category_id'] ?? '') ?></td><td><?= e($row['name'] ?? '') ?></td>
-                    <td><?= active_badge($row['is_active'] ?? 1) ?></td>
-                    <td class="module-actions">
-                        <a class="btn btn-sm btn-warning" href="edit.php?id=<?= (int)$row['id'] ?>">Edit</a>
-                        <a class="btn btn-sm btn-secondary" href="deactivate.php?id=<?= (int)$row['id'] ?>">Toggle</a>
+                <tr data-search-row>
+                    <td data-label="ID" class="mono" style="color:var(--muted);">#<?= (int)$row['id'] ?></td>
+                    <td data-label="Subcategory" class="cell-primary"><?= e($row['name'] ?? '') ?></td>
+                    <td data-label="Parent Category">
+                        <span class="sku-chip"><?= e($row['category_name'] ?? ('#' . (int)$row['category_id'])) ?></span>
+                    </td>
+                    <td data-label="Status"><?= active_badge($row['is_active'] ?? 1) ?></td>
+                    <td data-label="Actions">
+                        <div class="module-actions">
+                            <a class="btn btn-sm btn-warning" href="edit.php?id=<?= (int)$row['id'] ?>">Edit</a>
+                            <a class="btn btn-sm btn-secondary" href="deactivate.php?id=<?= (int)$row['id'] ?>">Toggle</a>
+                        </div>
                     </td>
                 </tr>
                 <?php endforeach; ?>
+                <tr data-empty-filter hidden>
+                    <td colspan="5" style="text-align:center;padding:32px;color:var(--muted);">No subcategories match your search.</td>
+                </tr>
             </tbody>
         </table>
     </div>
-</div>
+    <?php endif; ?>
+</section>
+
 <?php include __DIR__ . '/../../includes/footer.php'; ?>
