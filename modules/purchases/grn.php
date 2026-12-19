@@ -4,10 +4,13 @@ require_once __DIR__ . '/../../config/database.php';
 require_once __DIR__ . '/../../includes/helpers.php';
 
 use App\Core\Auth;
+use App\Core\ErrorHandler;
 use App\Core\Flash;
+use App\Core\TenantScope;
 use App\Services\PurchaseService;
 
 Auth::requirePermission($pdo, 'purchases.manage');
+$tenantId = TenantScope::id($pdo);
 
 $poId = (int)($_GET['po_id'] ?? $_POST['purchase_id'] ?? 0);
 
@@ -28,26 +31,45 @@ if (is_post() && $poId > 0) {
         ];
     }
 
-    $paidNow = (float)($_POST['paid_now'] ?? 0);
-    $notes   = trim($_POST['notes'] ?? '');
+    $paidNow     = (float)($_POST['paid_now'] ?? 0);
+    $notes       = trim($_POST['notes'] ?? '');
+    $supInvNo    = trim((string)($_POST['supplier_invoice_no'] ?? ''));
+    $supInvDate  = trim((string)($_POST['supplier_invoice_date'] ?? ''));
 
     try {
-        $grnId = PurchaseService::receiveGrn($pdo, $poId, $receivedRows, $paidNow, $notes, Auth::id());
-        Flash::set('success', "GRN #{$grnId} recorded! Inventory stock and supplier balance updated.");
+        $grnId = PurchaseService::receiveGrn(
+            $pdo,
+            $poId,
+            $receivedRows,
+            $paidNow,
+            $notes,
+            Auth::id(),
+            $supInvNo,
+            $supInvDate,
+            $tenantId
+        );
+        Flash::set('success', "GRN #{$grnId} recorded! Inventory stock, supplier invoice, and supplier balance updated.");
+        redirect('grn.php?po_id=' . $poId);
+    } catch (RuntimeException $e) {
+        Flash::set('danger', $e->getMessage());
         redirect('grn.php?po_id=' . $poId);
     } catch (Throwable $e) {
-        Flash::set('danger', $e->getMessage());
+        ErrorHandler::log('GRN_ERR', $e->getMessage());
+        Flash::set('danger', 'Unable to record GRN. Please try again.');
         redirect('grn.php?po_id=' . $poId);
     }
 }
 
-$openPos = $pdo->query("
+$openStmt = $pdo->prepare("
     SELECT po.id, po.po_number, po.status, po.purchase_date, s.name AS supplier_name
     FROM purchases po
     JOIN suppliers s ON s.id = po.supplier_id
+    WHERE po.tenant_id = ?
     ORDER BY FIELD(po.status, 'pending', 'partial', 'received'), po.id DESC
     LIMIT 100
-")->fetchAll();
+");
+$openStmt->execute([$tenantId]);
+$openPos = $openStmt->fetchAll();
 
 $selectedPo = null;
 $poItems = [];
@@ -58,9 +80,9 @@ if ($poId > 0) {
         SELECT po.*, s.name AS supplier_name, s.phone AS supplier_phone
         FROM purchases po
         JOIN suppliers s ON s.id = po.supplier_id
-        WHERE po.id = ?
+        WHERE po.id = ? AND po.tenant_id = ?
     ");
-    $st->execute([$poId]);
+    $st->execute([$poId, $tenantId]);
     $selectedPo = $st->fetch();
 
     if ($selectedPo) {
@@ -183,13 +205,21 @@ include __DIR__ . '/../../includes/navbar.php';
             <div class="card-body" style="border-block-start:1px solid var(--border);">
                 <div class="form-grid">
                     <div>
-                        <label class="form-label" for="grnPaid">Paid on Delivery (<?= CURRENCY ?>)</label>
-                        <input id="grnPaid" type="number" name="paid_now" class="form-control mono" min="0" step="0.01" value="0.00">
-                        <small class="form-hint">Any unpaid balance is added to supplier's outstanding balance.</small>
+                        <label class="form-label" for="grnInvNo">Supplier Invoice #</label>
+                        <input id="grnInvNo" type="text" name="supplier_invoice_no" class="form-control mono" placeholder="e.g. INV-2026-4021">
                     </div>
                     <div>
-                        <label class="form-label" for="grnNotes">Delivery / Invoice Ref Note</label>
-                        <input id="grnNotes" type="text" name="notes" class="form-control" placeholder="e.g. Supplier Invoice #INV-4021">
+                        <label class="form-label" for="grnInvDate">Supplier Invoice Date</label>
+                        <input id="grnInvDate" type="date" name="supplier_invoice_date" class="form-control" value="<?= date('Y-m-d') ?>">
+                    </div>
+                    <div>
+                        <label class="form-label" for="grnPaid">Paid on Delivery (<?= CURRENCY ?>)</label>
+                        <input id="grnPaid" type="number" name="paid_now" class="form-control mono" min="0" step="0.01" value="0.00">
+                        <small class="form-hint">Any unpaid balance is added to supplier's outstanding payable.</small>
+                    </div>
+                    <div>
+                        <label class="form-label" for="grnNotes">Delivery / Receiving Note</label>
+                        <input id="grnNotes" type="text" name="notes" class="form-control" placeholder="e.g. Lorry WP-LD-2011, all intact">
                     </div>
                     <div class="span-2">
                         <button type="submit" class="btn btn-success">Confirm GRN &amp; Post Stock</button>
@@ -209,6 +239,7 @@ include __DIR__ . '/../../includes/navbar.php';
                 <thead>
                     <tr>
                         <th>GRN #</th>
+                        <th>Supplier Invoice</th>
                         <th>Received Date</th>
                         <th>Received By</th>
                         <th>Notes</th>
@@ -219,6 +250,7 @@ include __DIR__ . '/../../includes/navbar.php';
                     <?php foreach ($poGrns as $g): ?>
                     <tr>
                         <td class="mono cell-primary" style="color:var(--primary);"><?= e($g['grn_number']) ?></td>
+                        <td class="mono"><?= !empty($g['supplier_invoice_no']) ? e($g['supplier_invoice_no']) : '—' ?></td>
                         <td class="mono" style="color:var(--muted);"><?= date('d M Y, H:i', strtotime($g['received_date'])) ?></td>
                         <td><?= e($g['staff_name'] ?: 'System') ?></td>
                         <td><?= e($g['notes'] ?: '—') ?></td>

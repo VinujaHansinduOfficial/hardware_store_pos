@@ -1,6 +1,8 @@
 <?php
 namespace App\Services;
 
+use App\Core\Money;
+use App\Core\TenantScope;
 use PDO;
 use RuntimeException;
 
@@ -24,7 +26,10 @@ class PurchaseService
         string $poNumber,
         array $items,
         string $notes = '',
-        ?int $userId = null
+        ?int $userId = null,
+        ?int $tenantId = null,
+        ?string $supplierInvoiceNo = null,
+        ?string $dueDate = null
     ): int {
         if ($supplierId <= 0) {
             throw new RuntimeException('Please select a supplier.');
@@ -33,47 +38,81 @@ class PurchaseService
             throw new RuntimeException('Add at least one product to the Purchase Order.');
         }
 
-        $total = 0.0;
+        $tid = $tenantId ?? TenantScope::id($pdo);
+        TenantScope::assertOwns($pdo, 'suppliers', $supplierId, $tid);
+
+        $totalCents = 0;
+        $preparedLines = [];
         foreach ($items as $item) {
+            $pid  = (int)($item['product_id'] ?? 0);
             $qty  = (float)($item['qty'] ?? 0);
             $cost = (float)($item['unit_cost'] ?? 0);
-            if ($qty <= 0 || $cost < 0) {
-                throw new RuntimeException('Invalid quantity or unit cost in purchase items.');
+            if ($pid <= 0 || $qty <= 0 || $cost < 0) {
+                throw new RuntimeException('Invalid product, quantity, or unit cost in purchase items.');
             }
-            $total += $qty * $cost;
+            $costCents = Money::toCents($cost);
+            $lineCents = Money::mulQty($costCents, $qty);
+            $totalCents += $lineCents;
+            $preparedLines[] = [
+                'product_id' => $pid,
+                'qty'        => $qty,
+                'cost_cents' => $costCents,
+                'line_cents' => $lineCents,
+            ];
         }
 
-        $pdo->beginTransaction();
+        $startedTx = !$pdo->inTransaction();
+        if ($startedTx) {
+            $pdo->beginTransaction();
+        }
         try {
+            $totalDec = Money::formatDecimal($totalCents);
             $stmt = $pdo->prepare("
                 INSERT INTO purchases
-                    (supplier_id, user_id, po_number, purchase_date, total_amount, paid_amount, outstanding_amount, status, notes)
-                VALUES (?, ?, ?, NOW(), ?, 0, ?, 'pending', ?)
+                    (tenant_id, supplier_id, user_id, po_number, supplier_invoice_no, purchase_date, due_date, total_amount, paid_amount, outstanding_amount, status, notes)
+                VALUES (?, ?, ?, ?, ?, NOW(), ?, ?, 0.00, ?, 'pending', ?)
             ");
-            $stmt->execute([$supplierId, $userId, $poNumber, $total, $total, $notes]);
+            $stmt->execute([
+                $tid,
+                $supplierId,
+                $userId,
+                $poNumber,
+                $supplierInvoiceNo ?: null,
+                $dueDate ?: null,
+                $totalDec,
+                $totalDec,
+                $notes ?: null,
+            ]);
             $poId = (int)$pdo->lastInsertId();
 
             $itemStmt = $pdo->prepare("
                 INSERT INTO purchase_items (purchase_id, product_id, qty, received_qty, unit_cost, line_total)
                 VALUES (?, ?, ?, 0, ?, ?)
             ");
-            foreach ($items as $item) {
-                $pid  = (int)$item['product_id'];
-                $qty  = (float)$item['qty'];
-                $cost = (float)$item['unit_cost'];
-                $itemStmt->execute([$poId, $pid, $qty, $cost, $qty * $cost]);
+            foreach ($preparedLines as $line) {
+                $itemStmt->execute([
+                    $poId,
+                    $line['product_id'],
+                    $line['qty'],
+                    Money::formatDecimal($line['cost_cents']),
+                    Money::formatDecimal($line['line_cents']),
+                ]);
             }
 
-            $pdo->commit();
+            if ($startedTx) {
+                $pdo->commit();
+            }
             return $poId;
         } catch (\Throwable $e) {
-            $pdo->rollBack();
+            if ($startedTx && $pdo->inTransaction()) {
+                $pdo->rollBack();
+            }
             throw $e;
         }
     }
 
     /**
-     * Receives goods against an existing Purchase Order (supports partial & full GRNs).
+     * Receives goods against an existing Purchase Order (supports partial & full GRNs + supplier invoice number).
      * Updates product stock, logs inventory_transactions, updates PO status, and credits supplier outstanding balance.
      */
     public static function receiveGrn(
@@ -82,30 +121,36 @@ class PurchaseService
         array $receivedRows,
         float $paidNow = 0.0,
         string $notes = '',
-        ?int $userId = null
+        ?int $userId = null,
+        ?string $supplierInvoiceNo = null,
+        ?string $supplierInvoiceDate = null,
+        ?int $tenantId = null
     ): int {
-        $poStmt = $pdo->prepare("SELECT * FROM purchases WHERE id = ?");
-        $poStmt->execute([$purchaseId]);
+        $tid = $tenantId ?? TenantScope::id($pdo);
+        $poStmt = $pdo->prepare("SELECT * FROM purchases WHERE id = ? AND tenant_id = ?");
+        $poStmt->execute([$purchaseId, $tid]);
         $po = $poStmt->fetch();
         if (!$po) {
             throw new RuntimeException('Purchase Order not found.');
         }
 
         $validLines = [];
-        $grnTotal = 0.0;
+        $grnTotalCents = 0;
 
         foreach ($receivedRows as $row) {
             $qty = (float)($row['qty_received'] ?? 0);
-            if ($qty <= 0) continue;
-            $cost = (float)($row['unit_cost'] ?? 0);
-            $line = $qty * $cost;
-            $grnTotal += $line;
+            if ($qty <= 0) {
+                continue;
+            }
+            $costCents = Money::toCents((float)($row['unit_cost'] ?? 0));
+            $lineCents = Money::mulQty($costCents, $qty);
+            $grnTotalCents += $lineCents;
             $validLines[] = [
                 'purchase_item_id' => (int)$row['purchase_item_id'],
                 'product_id'       => (int)$row['product_id'],
                 'qty_received'     => $qty,
-                'unit_cost'        => $cost,
-                'line_total'       => $line,
+                'cost_cents'       => $costCents,
+                'line_cents'       => $lineCents,
             ];
         }
 
@@ -113,13 +158,30 @@ class PurchaseService
             throw new RuntimeException('Enter at least one received quantity greater than 0.');
         }
 
-        $pdo->beginTransaction();
+        $invNo = trim((string)($supplierInvoiceNo ?? ''));
+        $invDate = ($supplierInvoiceDate && preg_match('/^\d{4}-\d{2}-\d{2}$/', $supplierInvoiceDate))
+            ? $supplierInvoiceDate
+            : date('Y-m-d');
+
+        $startedTx = !$pdo->inTransaction();
+        if ($startedTx) {
+            $pdo->beginTransaction();
+        }
         try {
             $grnNumber = self::generateGrnNumber($pdo);
             $pdo->prepare("
-                INSERT INTO grns (purchase_id, grn_number, received_by, received_date, total_received_value, notes)
-                VALUES (?, ?, ?, NOW(), ?, ?)
-            ")->execute([$purchaseId, $grnNumber, $userId, $grnTotal, $notes]);
+                INSERT INTO grns (tenant_id, purchase_id, grn_number, supplier_invoice_no, supplier_invoice_date, received_by, received_date, total_received_value, notes)
+                VALUES (?, ?, ?, ?, ?, ?, NOW(), ?, ?)
+            ")->execute([
+                $tid,
+                $purchaseId,
+                $grnNumber,
+                $invNo !== '' ? $invNo : null,
+                $invDate,
+                $userId,
+                Money::formatDecimal($grnTotalCents),
+                $notes ?: null,
+            ]);
             $grnId = (int)$pdo->lastInsertId();
 
             $grnItemStmt = $pdo->prepare("
@@ -129,20 +191,21 @@ class PurchaseService
             $updPoItem = $pdo->prepare("
                 UPDATE purchase_items SET received_qty = received_qty + ?, unit_cost = ? WHERE id = ?
             ");
-            $updCost = $pdo->prepare("UPDATE products SET cost_price = ? WHERE id = ?");
+            $updCost = $pdo->prepare("UPDATE products SET cost_price = ? WHERE id = ? AND tenant_id = ?");
 
             foreach ($validLines as $line) {
+                $costDec = Money::formatDecimal($line['cost_cents']);
                 $grnItemStmt->execute([
                     $grnId,
                     $line['purchase_item_id'],
                     $line['product_id'],
                     $line['qty_received'],
-                    $line['unit_cost'],
-                    $line['line_total'],
+                    $costDec,
+                    Money::formatDecimal($line['line_cents']),
                 ]);
-                $updPoItem->execute([$line['qty_received'], $line['unit_cost'], $line['purchase_item_id']]);
-                if ($line['unit_cost'] > 0) {
-                    $updCost->execute([$line['unit_cost'], $line['product_id']]);
+                $updPoItem->execute([$line['qty_received'], $costDec, $line['purchase_item_id']]);
+                if ($line['cost_cents'] > 0) {
+                    $updCost->execute([$costDec, $line['product_id'], $tid]);
                 }
 
                 InventoryService::recordMovement(
@@ -152,8 +215,11 @@ class PurchaseService
                     $line['qty_received'],
                     'grn',
                     $grnId,
-                    "GRN {$grnNumber} (PO {$po['po_number']})",
-                    $userId
+                    "GRN {$grnNumber}" . ($invNo !== '' ? " [Inv {$invNo}]" : '') . " (PO {$po['po_number']})",
+                    $userId,
+                    null,
+                    null,
+                    $tid
                 );
             }
 
@@ -163,36 +229,56 @@ class PurchaseService
             $remainingLines = (int)$remStmt->fetchColumn();
             $newStatus = $remainingLines === 0 ? 'received' : 'partial';
 
-            $paidDelta = max(0.0, min($paidNow, $grnTotal));
-            $unpaidDelta = max(0.0, $grnTotal - $paidDelta);
+            $paidCents   = max(0, min(Money::toCents($paidNow), $grnTotalCents));
+            $unpaidCents = max(0, $grnTotalCents - $paidCents);
+            $paidDec     = Money::formatDecimal($paidCents);
+            $unpaidDec   = Money::formatDecimal($unpaidCents);
 
             $pdo->prepare("
                 UPDATE purchases
                 SET status = ?,
+                    supplier_invoice_no = COALESCE(NULLIF(?, ''), supplier_invoice_no),
                     paid_amount = paid_amount + ?,
                     outstanding_amount = GREATEST(0, total_amount - (paid_amount + ?))
-                WHERE id = ?
-            ")->execute([$newStatus, $paidDelta, $paidDelta, $purchaseId]);
+                WHERE id = ? AND tenant_id = ?
+            ")->execute([$newStatus, $invNo, $paidDec, $paidDec, $purchaseId, $tid]);
 
             // Add unpaid received goods value to supplier outstanding balance
-            if ($unpaidDelta > 0) {
+            if ($unpaidCents > 0) {
                 $pdo->prepare("
-                    UPDATE suppliers SET outstanding_balance = outstanding_balance + ? WHERE id = ?
-                ")->execute([$unpaidDelta, (int)$po['supplier_id']]);
+                    UPDATE suppliers SET outstanding_balance = outstanding_balance + ? WHERE id = ? AND tenant_id = ?
+                ")->execute([$unpaidDec, (int)$po['supplier_id'], $tid]);
             }
 
             // Record immediate payment if supplier was paid on delivery
-            if ($paidDelta > 0) {
+            if ($paidCents > 0) {
                 $pdo->prepare("
-                    INSERT INTO supplier_payments (supplier_id, amount, payment_method, payment_date, notes)
-                    VALUES (?, ?, 'Cash', NOW(), ?)
-                ")->execute([(int)$po['supplier_id'], $paidDelta, "Paid on GRN {$grnNumber}"]);
+                    INSERT INTO supplier_payments (tenant_id, supplier_id, amount, payment_method, payment_date, notes)
+                    VALUES (?, ?, ?, 'Cash', NOW(), ?)
+                ")->execute([
+                    $tid,
+                    (int)$po['supplier_id'],
+                    $paidDec,
+                    "Paid on GRN {$grnNumber}" . ($invNo !== '' ? " (Supplier Inv: {$invNo})" : ''),
+                ]);
             }
 
-            $pdo->commit();
+            AuditService::log($pdo, 'purchase.grn', 'grn', $grnId, [
+                'purchase_id'         => $purchaseId,
+                'grn_number'          => $grnNumber,
+                'supplier_invoice_no' => $invNo ?: null,
+                'received_value'      => Money::fromCents($grnTotalCents),
+                'paid_now'            => Money::fromCents($paidCents),
+            ], $userId, $tid);
+
+            if ($startedTx) {
+                $pdo->commit();
+            }
             return $grnId;
         } catch (\Throwable $e) {
-            $pdo->rollBack();
+            if ($startedTx && $pdo->inTransaction()) {
+                $pdo->rollBack();
+            }
             throw $e;
         }
     }

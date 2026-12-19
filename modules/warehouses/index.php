@@ -5,8 +5,10 @@ require_once __DIR__ . '/../../includes/helpers.php';
 
 use App\Core\Auth;
 use App\Core\Flash;
+use App\Core\TenantScope;
 
 Auth::requirePermission($pdo, 'branches.manage');
+$tenantId = TenantScope::id($pdo);
 
 if (is_post()) {
     $branchId = (int)($_POST['branch_id'] ?? 0);
@@ -16,10 +18,12 @@ if (is_post()) {
 
     if ($branchId <= 0 || $code === '' || $name === '') {
         Flash::set('danger', 'Branch, warehouse code, and name are required.');
+    } elseif (!TenantScope::find($pdo, 'branches', $branchId, $tenantId)) {
+        Flash::set('danger', 'Selected branch not found.');
     } else {
         try {
-            $pdo->prepare("INSERT INTO warehouses (branch_id, code, name, location, is_default, is_active) VALUES (?, ?, ?, ?, 0, 1)")
-                ->execute([$branchId, $code, $name, $loc ?: null]);
+            $pdo->prepare("INSERT INTO warehouses (tenant_id, branch_id, code, name, location, is_default, is_active) VALUES (?, ?, ?, ?, ?, 0, 1)")
+                ->execute([$tenantId, $branchId, $code, $name, $loc ?: null]);
             Flash::set('success', "Warehouse '{$name}' created.");
         } catch (Throwable $e) {
             Flash::set('danger', 'Warehouse code already exists.');
@@ -28,29 +32,38 @@ if (is_post()) {
     redirect('index.php');
 }
 
-$branches = $pdo->query("SELECT id, name FROM branches WHERE is_active = 1 ORDER BY is_default DESC, name ASC")->fetchAll();
-$warehouses = $pdo->query("
+$bSt = $pdo->prepare("SELECT id, name FROM branches WHERE tenant_id = ? AND is_active = 1 ORDER BY is_default DESC, name ASC");
+$bSt->execute([$tenantId]);
+$branches = $bSt->fetchAll();
+
+$wSt = $pdo->prepare("
     SELECT w.*, b.name AS branch_name,
            (SELECT COUNT(*) FROM warehouse_stock ws WHERE ws.warehouse_id = w.id AND ws.stock_qty > 0) AS sku_count,
-           (SELECT COALESCE(SUM(ws.stock_qty), 0) FROM warehouse_stock ws WHERE ws.warehouse_id = w.id) AS total_units
+           (SELECT COALESCE(SUM(ws.stock_qty), 0) FROM warehouse_stock ws WHERE ws.warehouse_id = w.id) AS total_units,
+           (SELECT COALESCE(SUM(GREATEST(0, ws.stock_qty) * p.cost_price), 0)
+            FROM warehouse_stock ws JOIN products p ON p.id = ws.product_id
+            WHERE ws.warehouse_id = w.id AND p.tenant_id = ?) AS cost_value
     FROM warehouses w
     JOIN branches b ON b.id = w.branch_id
+    WHERE w.tenant_id = ?
     ORDER BY w.is_default DESC, w.id ASC
-")->fetchAll();
+");
+$wSt->execute([$tenantId, $tenantId]);
+$warehouses = $wSt->fetchAll();
 
 $viewWh = (int)($_GET['wh_id'] ?? ($warehouses[0]['id'] ?? 0));
 $whStock = [];
-if ($viewWh > 0) {
+if ($viewWh > 0 && TenantScope::find($pdo, 'warehouses', $viewWh, $tenantId)) {
     $st = $pdo->prepare("
-        SELECT p.id, p.name, p.sku, COALESCE(u.short_name, 'pcs') AS unit_short, ws.stock_qty
+        SELECT p.id, p.name, p.sku, p.cost_price, COALESCE(u.short_name, 'pcs') AS unit_short, ws.stock_qty
         FROM warehouse_stock ws
         JOIN products p ON p.id = ws.product_id
         LEFT JOIN units u ON u.id = p.unit_id
-        WHERE ws.warehouse_id = ?
+        WHERE ws.warehouse_id = ? AND p.tenant_id = ?
         ORDER BY ws.stock_qty DESC, p.name ASC
         LIMIT 200
     ");
-    $st->execute([$viewWh]);
+    $st->execute([$viewWh, $tenantId]);
     $whStock = $st->fetchAll();
 }
 
@@ -105,7 +118,7 @@ include __DIR__ . '/../../includes/navbar.php';
         <div class="table-responsive">
             <table class="table table-stack">
                 <thead>
-                    <tr><th>Warehouse</th><th>Branch</th><th style="text-align:center;">Active SKUs</th><th style="text-align:end;">Total Units</th><th></th></tr>
+                    <tr><th>Warehouse</th><th>Branch</th><th style="text-align:center;">Active SKUs</th><th style="text-align:end;">Total Units</th><th style="text-align:end;">Cost Value</th><th></th></tr>
                 </thead>
                 <tbody>
                     <?php foreach ($warehouses as $w): ?>
@@ -116,7 +129,8 @@ include __DIR__ . '/../../includes/navbar.php';
                         </td>
                         <td data-label="Branch"><span class="sku-chip"><?= e($w['branch_name']) ?></span></td>
                         <td data-label="SKUs" style="text-align:center;" class="mono"><?= (int)$w['sku_count'] ?></td>
-                        <td data-label="Units" class="cell-num cell-primary"><?= format_qty($w['total_units']) ?></td>
+                        <td data-label="Units" class="cell-num"><?= format_qty($w['total_units']) ?></td>
+                        <td data-label="Value" class="cell-num cell-primary"><?= format_money($w['cost_value']) ?></td>
                         <td style="text-align:end;">
                             <a href="?wh_id=<?= (int)$w['id'] ?>" class="btn btn-sm <?= $viewWh === (int)$w['id'] ? 'btn-dark' : 'btn-outline-secondary' ?>">Inspect Stock</a>
                         </td>

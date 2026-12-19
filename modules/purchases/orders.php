@@ -94,18 +94,22 @@ include __DIR__ . '/../../includes/navbar.php';
                          : ($st === 'partial' ? 'status-badge--info' : 'status-badge--warning');
                 ?>
                 <tr>
-                    <td data-label="PO #" class="mono cell-primary" style="color:var(--primary);"><?= e($po['po_number'] ?: ('PO-' . $po['id'])) ?></td>
+                    <td data-label="PO #" class="mono cell-primary" style="color:var(--primary);">
+                        <?= e($po['po_number'] ?: ('PO-' . $po['id'])) ?>
+                        <?php if (!empty($po['supplier_invoice_no'])): ?><div class="cell-sub mono">Inv: <?= e($po['supplier_invoice_no']) ?></div><?php endif; ?>
+                    </td>
                     <td data-label="Date" class="mono" style="color:var(--muted);"><?= date('d M Y', strtotime($po['purchase_date'])) ?></td>
                     <td data-label="Supplier" class="cell-primary"><?= e($po['supplier_name']) ?></td>
                     <td data-label="Items" style="text-align:center;" class="mono"><?= (int)$po['line_count'] ?> / <?= (int)$po['grn_count'] ?></td>
                     <td data-label="Total" class="cell-num cell-primary"><?= format_money($po['total_amount']) ?></td>
                     <td data-label="Status"><span class="status-badge <?= $cls ?>"><?= ucfirst(e($st)) ?></span></td>
                     <td data-label="Actions">
-                        <?php if ($st !== 'received'): ?>
-                        <a href="grn.php?po_id=<?= (int)$po['id'] ?>" class="btn btn-sm btn-primary">Receive GRN</a>
-                        <?php else: ?>
-                        <a href="grn.php?po_id=<?= (int)$po['id'] ?>" class="btn btn-sm btn-outline-secondary">View GRNs</a>
-                        <?php endif; ?>
+                        <div class="module-actions">
+                            <a href="view.php?id=<?= (int)$po['id'] ?>" class="btn btn-sm btn-outline-secondary">Invoice / PO</a>
+                            <?php if ($st !== 'received'): ?>
+                            <a href="grn.php?po_id=<?= (int)$po['id'] ?>" class="btn btn-sm btn-primary">Receive GRN</a>
+                            <?php endif; ?>
+                        </div>
                     </td>
                 </tr>
                 <?php endforeach; ?>

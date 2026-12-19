@@ -1,6 +1,7 @@
 <?php
 $reportLinks = [
     ['file' => 'profit_loss.php',                 'label' => 'Profit & Loss'],
+    ['file' => 'branch_comparison.php',           'label' => 'HQ Branch Report'],
     ['file' => 'tax_ledger.php',                  'label' => 'Tax & Ledger'],
     ['file' => 'advanced_analytics.php',          'label' => 'Advanced Analytics'],
     ['file' => 'stock_report.php',                'label' => 'Inventory Report'],

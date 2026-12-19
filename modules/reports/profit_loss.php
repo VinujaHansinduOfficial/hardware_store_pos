@@ -4,67 +4,91 @@ require_once __DIR__ . '/../../config/database.php';
 require_once __DIR__ . '/../../includes/helpers.php';
 
 use App\Core\Auth;
+use App\Core\TenantScope;
 
 Auth::requirePermission($pdo, 'reports.view');
+$tenantId = TenantScope::id($pdo);
 
 $dateFrom = $_GET['from'] ?? date('Y-m-01');
 $dateTo   = $_GET['to']   ?? date('Y-m-d');
+$branchId = (int)($_GET['branch_id'] ?? 0);
 if (!preg_match('/^\d{4}-\d{2}-\d{2}$/', $dateFrom)) $dateFrom = date('Y-m-01');
 if (!preg_match('/^\d{4}-\d{2}-\d{2}$/', $dateTo))   $dateTo   = date('Y-m-d');
 
-// 1. Revenue & Discounts
+$brListStmt = $pdo->prepare("SELECT id, name FROM branches WHERE tenant_id = ? ORDER BY is_default DESC, name ASC");
+$brListStmt->execute([$tenantId]);
+$branchesList = $brListStmt->fetchAll();
+
+$branchWhere = $branchId > 0 ? ' AND branch_id = ?' : '';
+$branchWhereS = $branchId > 0 ? ' AND s.branch_id = ?' : '';
+
+// 1. Revenue & Discounts (excluding voided sales)
+$revParams = [$tenantId, $dateFrom, $dateTo];
+if ($branchId > 0) $revParams[] = $branchId;
 $revStmt = $pdo->prepare("
     SELECT COUNT(*) AS tx_count,
            COALESCE(SUM(total_amount), 0) AS gross_sales,
            COALESCE(SUM(bill_discount), 0) AS bill_discounts,
            COALESCE(SUM(net_amount), 0) AS net_sales
     FROM sales
-    WHERE DATE(sale_date) BETWEEN ? AND ?
+    WHERE tenant_id = ? AND status != 'voided' AND DATE(sale_date) BETWEEN ? AND ?{$branchWhere}
 ");
-$revStmt->execute([$dateFrom, $dateTo]);
+$revStmt->execute($revParams);
 $rev = $revStmt->fetch();
 
 // 2. Returns / Refunds
-$retStmt = $pdo->prepare("SELECT COALESCE(SUM(refund_amount), 0) FROM returns WHERE DATE(return_date) BETWEEN ? AND ?");
-$retStmt->execute([$dateFrom, $dateTo]);
+$retParams = [$tenantId, $dateFrom, $dateTo];
+if ($branchId > 0) $retParams[] = $branchId;
+$retStmt = $pdo->prepare("
+    SELECT COALESCE(SUM(r.refund_amount), 0)
+    FROM returns r
+    JOIN sales s ON s.id = r.sale_id
+    WHERE r.tenant_id = ? AND DATE(r.return_date) BETWEEN ? AND ?{$branchWhereS}
+");
+$retStmt->execute($retParams);
 $totalRefunds = (float)$retStmt->fetchColumn();
 
 $netRevenue = max(0.0, (float)$rev['net_sales'] - $totalRefunds);
 
 // 3. Cost of Goods Sold (COGS) — uses base_qty * cost_price
+$cogsParams = [$tenantId, $dateFrom, $dateTo];
+if ($branchId > 0) $cogsParams[] = $branchId;
 $cogsStmt = $pdo->prepare("
     SELECT COALESCE(SUM(COALESCE(si.base_qty, si.qty) * p.cost_price), 0)
     FROM sale_items si
     JOIN sales s ON s.id = si.sale_id
     JOIN products p ON p.id = si.product_id
-    WHERE DATE(s.sale_date) BETWEEN ? AND ?
+    WHERE s.tenant_id = ? AND s.status != 'voided' AND DATE(s.sale_date) BETWEEN ? AND ?{$branchWhereS}
 ");
-$cogsStmt->execute([$dateFrom, $dateTo]);
+$cogsStmt->execute($cogsParams);
 $grossCogs = (float)$cogsStmt->fetchColumn();
 
 // Subtract cost of restocked returns
+$retCogsParams = [$tenantId, $dateFrom, $dateTo];
+if ($branchId > 0) $retCogsParams[] = $branchId;
 $retCogsStmt = $pdo->prepare("
     SELECT COALESCE(SUM(r.qty * p.cost_price), 0)
     FROM returns r
+    JOIN sales s ON s.id = r.sale_id
     JOIN products p ON p.id = r.product_id
-    WHERE DATE(r.return_date) BETWEEN ? AND ? AND r.restocked = 1
+    WHERE r.tenant_id = ? AND DATE(r.return_date) BETWEEN ? AND ? AND r.restocked = 1{$branchWhereS}
 ");
-$retCogsStmt->execute([$dateFrom, $dateTo]);
+$retCogsStmt->execute($retCogsParams);
 $cogs = max(0.0, $grossCogs - (float)$retCogsStmt->fetchColumn());
 
 $grossProfit = $netRevenue - $cogs;
 $grossMargin = $netRevenue > 0 ? ($grossProfit / $netRevenue) * 100 : 0.0;
 
-// 4. Operating Expenses grouped by category
+// 4. Operating Expenses grouped by category (tenant-scoped)
 $expStmt = $pdo->prepare("
     SELECT ec.name AS category, COALESCE(SUM(e.amount), 0) AS total
     FROM expenses e
     JOIN expense_categories ec ON ec.id = e.category_id
-    WHERE e.expense_date BETWEEN ? AND ?
+    WHERE e.tenant_id = ? AND e.expense_date BETWEEN ? AND ?
     GROUP BY ec.id, ec.name
     ORDER BY total DESC
 ");
-$expStmt->execute([$dateFrom, $dateTo]);
+$expStmt->execute([$tenantId, $dateFrom, $dateTo]);
 $expByCategory = $expStmt->fetchAll();
 $totalExpenses = array_sum(array_column($expByCategory, 'total'));
 
@@ -82,8 +106,16 @@ include __DIR__ . '/../../includes/navbar.php';
         <h1 class="page-head__title">Profit &amp; Loss Statement</h1>
         <p class="page-head__sub"><?= date('d M Y', strtotime($dateFrom)) ?> — <?= date('d M Y', strtotime($dateTo)) ?> &middot; Revenue, COGS, Expenses &amp; Net Profit</p>
     </div>
-    <div class="page-head__actions">
+    <div class="page-head__actions no-print">
         <form method="get" style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;">
+            <?php if (count($branchesList) > 1): ?>
+            <select name="branch_id" class="form-select" style="height:36px;width:auto;" onchange="this.form.submit()">
+                <option value="0">All Branches (HQ)</option>
+                <?php foreach ($branchesList as $bl): ?>
+                <option value="<?= (int)$bl['id'] ?>" <?= $branchId === (int)$bl['id'] ? 'selected' : '' ?>><?= e($bl['name']) ?></option>
+                <?php endforeach; ?>
+            </select>
+            <?php endif; ?>
             <input type="date" name="from" value="<?= e($dateFrom) ?>" class="form-control" style="height:36px;width:auto;">
             <span style="color:var(--muted);">to</span>
             <input type="date" name="to" value="<?= e($dateTo) ?>" class="form-control" style="height:36px;width:auto;">

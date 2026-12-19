@@ -19,6 +19,9 @@ if (!$row) {
 }
 
 $roles = $pdo->query("SELECT * FROM roles ORDER BY id ASC")->fetchAll();
+$brSt = $pdo->prepare("SELECT id, name FROM branches WHERE tenant_id = ? AND is_active = 1 ORDER BY is_default DESC, name ASC");
+$brSt->execute([$tenantId]);
+$branchesList = $brSt->fetchAll();
 $errors = [];
 
 if (is_post()) {
@@ -26,6 +29,7 @@ if (is_post()) {
     $username   = trim($_POST['username'] ?? '');
     $email      = trim($_POST['email'] ?? '');
     $roleId     = (int)($_POST['role_id'] ?? 0);
+    $assignedBr = (int)($_POST['assigned_branch_id'] ?? 0) ?: null;
     $password   = (string)($_POST['password'] ?? '');
     $managerPin = trim((string)($_POST['manager_pin'] ?? ''));
 
@@ -41,8 +45,8 @@ if (is_post()) {
         if ($chk->fetch()) {
             $errors[] = 'Username already exists.';
         } else {
-            $fields = ['role_id=?', 'full_name=?', 'username=?', 'email=?'];
-            $params = [$roleId, $fullName, $username, $email ?: null];
+            $fields = ['role_id=?', 'assigned_branch_id=?', 'full_name=?', 'username=?', 'email=?'];
+            $params = [$roleId, $assignedBr, $fullName, $username, $email ?: null];
             if ($password !== '') {
                 $fields[] = 'password_hash=?';
                 $params[] = password_hash($password, PASSWORD_DEFAULT);
@@ -55,7 +59,11 @@ if (is_post()) {
             $params[] = $tenantId;
             $pdo->prepare("UPDATE users SET " . implode(', ', $fields) . " WHERE id=? AND tenant_id=?")
                 ->execute($params);
-            AuditService::log($pdo, 'user.update', 'user', $id, ['role_id' => $roleId, 'pin_updated' => $managerPin !== '']);
+            AuditService::log($pdo, 'user.update', 'user', $id, [
+                'role_id' => $roleId,
+                'assigned_branch_id' => $assignedBr,
+                'pin_updated' => $managerPin !== '',
+            ]);
             Flash::set('success', 'Staff account updated.');
             redirect('index.php');
         }
@@ -104,6 +112,18 @@ include __DIR__ . '/../../includes/navbar.php';
                     <option value="<?= (int)$r['id'] ?>" <?= ((int)$row['role_id'] === (int)$r['id']) ? 'selected' : '' ?>><?= e($r['name']) ?></option>
                     <?php endforeach; ?>
                 </select>
+            </div>
+            <div class="span-2">
+                <label class="form-label" for="uBranch">Branch Access Scope</label>
+                <select id="uBranch" name="assigned_branch_id" class="form-select">
+                    <option value="0">All Branches (HQ / Multi-Branch Access)</option>
+                    <?php foreach ($branchesList as $bl): ?>
+                    <option value="<?= (int)$bl['id'] ?>" <?= ((int)($row['assigned_branch_id'] ?? 0) === (int)$bl['id']) ? 'selected' : '' ?>>
+                        Pinned to Branch: <?= e($bl['name']) ?>
+                    </option>
+                    <?php endforeach; ?>
+                </select>
+                <small class="form-hint">Non-Admin staff pinned to a branch can only sell and operate within that branch.</small>
             </div>
             <div>
                 <label class="form-label" for="uPass">New Password (leave blank to keep)</label>

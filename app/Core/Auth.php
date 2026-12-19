@@ -23,10 +23,16 @@ class Auth
 
     public static function activeBranchId(PDO $pdo): int
     {
+        $u = self::user();
+        // If a non-Admin staff account is pinned to a specific branch, always enforce that branch scope
+        if ($u && ($u['role_name'] ?? '') !== 'Admin' && !empty($u['assigned_branch_id'])) {
+            $pinned = (int)$u['assigned_branch_id'];
+            $_SESSION['active_branch_id'] = $pinned;
+            return $pinned;
+        }
         if (!empty($_SESSION['active_branch_id'])) {
             return (int)$_SESSION['active_branch_id'];
         }
-        $u = self::user();
         if (!empty($u['branch_id'])) {
             $_SESSION['active_branch_id'] = (int)$u['branch_id'];
             return (int)$u['branch_id'];
@@ -41,6 +47,11 @@ class Auth
 
     public static function setActiveBranch(int $branchId): void
     {
+        $u = self::user();
+        if ($u && ($u['role_name'] ?? '') !== 'Admin' && !empty($u['assigned_branch_id'])) {
+            $_SESSION['active_branch_id'] = (int)$u['assigned_branch_id'];
+            return;
+        }
         $_SESSION['active_branch_id'] = $branchId;
     }
 
@@ -107,6 +118,7 @@ class Auth
             'id'                   => (int)$user['id'],
             'tenant_id'            => (int)($user['tenant_id'] ?? 1),
             'branch_id'            => !empty($user['branch_id']) ? (int)$user['branch_id'] : null,
+            'assigned_branch_id'   => !empty($user['assigned_branch_id']) ? (int)$user['assigned_branch_id'] : null,
             'role_id'              => (int)$user['role_id'],
             'role_name'            => $user['role_name'],
             'full_name'            => $user['full_name'],
@@ -212,8 +224,22 @@ class Auth
 
     public static function maxDiscountPercent(PDO $pdo): float
     {
-        $role = self::user()['role_name'] ?? 'Cashier';
+        $u = self::user();
+        $role = $u['role_name'] ?? 'Cashier';
         if ($role === 'Admin') return 100.0;
+
+        if (!empty($u['role_id'])) {
+            try {
+                $st = $pdo->prepare("SELECT max_discount_pct FROM roles WHERE id = ? LIMIT 1");
+                $st->execute([(int)$u['role_id']]);
+                $val = $st->fetchColumn();
+                if ($val !== false) {
+                    return max(0.0, min(100.0, (float)$val));
+                }
+            } catch (\Throwable $e) {
+                // Fall back to store_settings
+            }
+        }
 
         $key = ($role === 'Manager') ? 'manager_max_discount_pct' : 'cashier_max_discount_pct';
         $fallback = ($role === 'Manager') ? 30.0 : 10.0;
