@@ -58,11 +58,12 @@ class Tenant
 
         $adminRoleId = (int)$pdo->query("SELECT id FROM roles WHERE name = 'Admin' LIMIT 1")->fetchColumn();
 
-        $pdo->beginTransaction();
+        $startedTx = !$pdo->inTransaction();
+        if ($startedTx) $pdo->beginTransaction();
         try {
             $pdo->prepare("
-                INSERT INTO tenants (slug, business_name, owner_email, phone, currency, timezone, status)
-                VALUES (?, ?, ?, ?, ?, 'Asia/Colombo', 'trial')
+                INSERT INTO tenants (slug, business_name, owner_email, phone, currency, timezone, status, trial_ends_at)
+                VALUES (?, ?, ?, ?, ?, 'Asia/Colombo', 'trial', DATE_ADD(CURDATE(), INTERVAL 14 DAY))
             ")->execute([$slug, $businessName, $ownerEmail ?: null, $phone ?: null, CURRENCY]);
             $tid = (int)$pdo->lastInsertId();
 
@@ -89,10 +90,16 @@ class Tenant
                 VALUES (?, ?, 'monthly', 'trial', CURDATE(), DATE_ADD(CURDATE(), INTERVAL 14 DAY), 1)
             ")->execute([$tid, $planId]);
 
-            $pdo->commit();
+            // Seed default settings & notification channel for the newly provisioned tenant
+            $pdo->prepare("INSERT IGNORE INTO store_settings (tenant_id, setting_key, setting_value) VALUES (?, 'tax_rate', '0.00'), (?, 'po_approval_threshold', '100000.00')")
+                ->execute([$tid, $tid]);
+            $pdo->prepare("INSERT IGNORE INTO notification_channels (tenant_id, channel, is_enabled, config_json) VALUES (?, 'in_app', 1, '{}')")
+                ->execute([$tid]);
+
+            if ($startedTx) $pdo->commit();
             return $tid;
         } catch (\Throwable $e) {
-            $pdo->rollBack();
+            if ($startedTx && $pdo->inTransaction()) $pdo->rollBack();
             throw $e;
         }
     }

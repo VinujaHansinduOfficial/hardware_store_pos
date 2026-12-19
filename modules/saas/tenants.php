@@ -88,6 +88,7 @@ include __DIR__ . '/../../includes/navbar.php';
         <div class="card-header"><h2 class="card-header__title">Provision New Store Tenant</h2></div>
         <div class="card-body">
             <form method="post">
+                <?= csrf_field() ?>
                 <div class="mb-3">
                     <label class="form-label" for="tnName">Store / Business Name *</label>
                     <input id="tnName" type="text" name="business_name" class="form-control" required placeholder="e.g. Lanka Steel & Hardware">

@@ -108,6 +108,15 @@ class Auth
             return false;
         }
 
+        // Block sign-in if the user's SaaS tenant has been suspended
+        $userTenantId = (int)($user['tenant_id'] ?? 1);
+        $tChk = $pdo->prepare("SELECT status FROM tenants WHERE id = ? LIMIT 1");
+        $tChk->execute([$userTenantId]);
+        if ($tChk->fetchColumn() === 'suspended') {
+            AuditService::log($pdo, 'login.tenant_suspended', 'user', (int)$user['id'], ['username' => $username], null, $userTenantId);
+            return false;
+        }
+
         self::clearLoginAttempts($pdo, $username);
 
         if (PHP_SAPI !== 'cli' && session_status() === PHP_SESSION_ACTIVE) {

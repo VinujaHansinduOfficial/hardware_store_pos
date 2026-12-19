@@ -78,14 +78,15 @@ class PricingService
         ?int $unitId,
         float $qty,
         string $priceTier = 'retail',
-        ?array $customer = null
+        ?array $customer = null,
+        ?int $branchId = null
     ): array {
         if ($qty <= 0) {
             throw new RuntimeException('Quantity must be greater than zero.');
         }
 
         $pStmt = $pdo->prepare("
-            SELECT id, name, unit_id, cost_price, selling_price, wholesale_price, wholesale_min_qty, tax_rate
+            SELECT id, name, category_id, unit_id, cost_price, selling_price, wholesale_price, contractor_price, min_selling_price, wholesale_min_qty, tax_rate
             FROM products
             WHERE id = ? AND tenant_id = ? AND is_active = 1
             LIMIT 1
@@ -106,6 +107,24 @@ class PricingService
         $variantName = null;
         $retailCents = Money::toCents((float)$product['selling_price']);
         $wholesaleCents = Money::toCents((float)($product['wholesale_price'] ?? 0));
+
+        // Apply branch-specific availability & selling/wholesale overrides if configured
+        if ($branchId && $branchId > 0) {
+            $brOverride = BranchPricingService::getOverride($pdo, $tenantId, $branchId, $productId);
+            if ($brOverride !== null) {
+                if ((int)$brOverride['is_available'] === 0) {
+                    throw new RuntimeException("Product '{$product['name']}' is not available at the selected branch.");
+                }
+                if ($brOverride['selling_price'] !== null && (float)$brOverride['selling_price'] > 0) {
+                    $retailCents = Money::toCents((float)$brOverride['selling_price']);
+                }
+                if ($brOverride['wholesale_price'] !== null && (float)$brOverride['wholesale_price'] > 0) {
+                    $wholesaleCents = Money::toCents((float)$brOverride['wholesale_price']);
+                }
+            }
+        }
+        $contractorCents = Money::toCents((float)($product['contractor_price'] ?? 0));
+        $minSellingCents = Money::toCents((float)($product['min_selling_price'] ?? 0));
         $wholesaleMinQty = max(1.0, (float)($product['wholesale_min_qty'] ?? 10));
 
         if ($variantId && $variantId > 0) {
@@ -137,10 +156,20 @@ class PricingService
         $tierTag = 'retail';
 
         $custType = strtolower((string)($customer['customer_type'] ?? 'retail'));
+        $isContractor = ($priceTier === 'contractor' || $custType === 'contractor');
+
+        // Dedicated contractor price if configured on the product
+        if ($isContractor && $contractorCents > 0) {
+            $scaledContractor = $isBaseUnit ? $contractorCents : Money::mulQty($contractorCents, $factor);
+            if ($scaledContractor < $unitCents) {
+                $unitCents = $scaledContractor;
+                $tierTag = 'contractor';
+            }
+        }
+
         $wantsWholesale = ($priceTier === 'wholesale')
-            || ($priceTier === 'contractor' && $baseQty >= $wholesaleMinQty)
-            || ($custType === 'wholesale')
-            || ($custType === 'contractor' && $baseQty >= $wholesaleMinQty);
+            || ($isContractor && $baseQty >= $wholesaleMinQty)
+            || ($custType === 'wholesale');
 
         if ($wantsWholesale && $wholesaleCents > 0 && $wholesaleCents < $unitCents) {
             $unitCents = $wholesaleCents;
@@ -182,6 +211,62 @@ class PricingService
             }
         }
 
+        // Apply active time-limited Promotional Pricing rules (ordered by priority ASC)
+        try {
+            $prStmt = $pdo->prepare("
+                SELECT name, promo_type, discount_value, min_qty
+                FROM promotions
+                WHERE tenant_id = ? AND is_active = 1
+                  AND min_qty <= ?
+                  AND (starts_at IS NULL OR starts_at <= NOW())
+                  AND (ends_at IS NULL OR ends_at >= NOW())
+                  AND (product_id = ? OR (product_id IS NULL AND category_id = ?) OR (product_id IS NULL AND category_id IS NULL))
+                ORDER BY priority ASC, id ASC
+                LIMIT 1
+            ");
+            $prStmt->execute([$tenantId, $isBaseUnit ? $qty : $baseQty, $productId, (int)($product['category_id'] ?? 0)]);
+            $promo = $prStmt->fetch();
+            if ($promo) {
+                $promoCents = $unitCents;
+                if ($promo['promo_type'] === 'percent') {
+                    $promoCents = max(0, $unitCents - Money::applyPercent($unitCents, min(90.0, (float)$promo['discount_value'])));
+                } elseif ($promo['promo_type'] === 'fixed') {
+                    $promoCents = max(0, $unitCents - Money::toCents((float)$promo['discount_value']));
+                } elseif ($promo['promo_type'] === 'bundle') {
+                    $bundleUnit = Money::toCents((float)$promo['discount_value']);
+                    $promoCents = $isBaseUnit ? $bundleUnit : Money::mulQty($bundleUnit, $factor);
+                }
+                if ($promoCents < $unitCents) {
+                    $unitCents = $promoCents;
+                    $tierTag = 'Promo: ' . $promo['name'];
+                }
+            }
+        } catch (\Throwable $e) {
+            // Promotions table optional
+        }
+
+        // Highest-priority override: Customer-Specific Negotiated Price (customer_product_prices)
+        if ($customer && !empty($customer['id'])) {
+            try {
+                $cpStmt = $pdo->prepare("
+                    SELECT custom_price
+                    FROM customer_product_prices
+                    WHERE tenant_id = ? AND customer_id = ? AND product_id = ?
+                      AND (valid_until IS NULL OR valid_until >= CURDATE())
+                    LIMIT 1
+                ");
+                $cpStmt->execute([$tenantId, (int)$customer['id'], $productId]);
+                $customPrice = $cpStmt->fetchColumn();
+                if ($customPrice !== false && (float)$customPrice > 0) {
+                    $customCents = Money::toCents((float)$customPrice);
+                    $unitCents = $isBaseUnit ? $customCents : Money::mulQty($customCents, $factor);
+                    $tierTag = 'Customer Contract';
+                }
+            } catch (\Throwable $e) {
+                // Optional
+            }
+        }
+
         $grossCents = Money::mulQty($unitCents, $qty);
 
         return [
@@ -195,6 +280,7 @@ class PricingService
             'qty'               => $qty,
             'base_qty'          => $baseQty,
             'unit_cents'        => $unitCents,
+            'min_selling_cents' => $isBaseUnit ? $minSellingCents : Money::mulQty($minSellingCents, $factor),
             'gross_cents'       => $grossCents,
             'tax_rate'          => $product['tax_rate'] !== null ? (float)$product['tax_rate'] : null,
             'tier_tag'          => $tierTag,

@@ -30,11 +30,13 @@ $warehouses = $whStmt->fetchAll();
 
 $pStmt = $pdo->prepare("
     SELECT p.id, p.name, p.sku, p.barcode, p.category_id, p.unit_id,
-           p.selling_price, p.wholesale_price, p.wholesale_min_qty,
+           p.selling_price, p.wholesale_price, p.contractor_price, p.min_selling_price, p.wholesale_min_qty,
            p.stock_qty, p.reorder_level, p.tax_rate,
+           COALESCE(b.name, '') AS brand_name,
            COALESCE(u.short_name, 'pcs') AS unit_short
     FROM products p
-    LEFT JOIN units u ON u.id = p.unit_id
+    LEFT JOIN brands b ON b.id = p.brand_id
+    LEFT JOIN units u  ON u.id = p.unit_id
     WHERE p.is_active = 1 AND p.tenant_id = ?
     ORDER BY p.name ASC
 ");
@@ -70,11 +72,12 @@ try {
 } catch (\Throwable $e) {}
 
 // Resume held bill OR convert quotation OR preselect contractor/project
-$resumedBill = null;
-$resumeId    = (int)($_GET['resume_id'] ?? 0);
-$quoteId     = (int)($_GET['quote_id'] ?? 0);
-$preCustId   = (int)($_GET['customer_id'] ?? 0);
-$preProjId   = (int)($_GET['project_id'] ?? 0);
+$resumedBill  = null;
+$resumeId     = (int)($_GET['resume_id'] ?? 0);
+$quoteId      = (int)($_GET['quote_id'] ?? 0);
+$exchangeOfId = (int)($_GET['exchange_of'] ?? 0);
+$preCustId    = (int)($_GET['customer_id'] ?? 0);
+$preProjId    = (int)($_GET['project_id'] ?? 0);
 
 if ($resumeId > 0) {
     $hStmt = $pdo->prepare("SELECT * FROM held_bills WHERE id = ? AND tenant_id = ?");
@@ -288,6 +291,12 @@ dialog.pos-dialog::backdrop { background: rgba(10, 12, 18, 0.55); backdrop-filte
 <div class="alert alert-danger">Checkout failed: <?= e($_GET['msg'] ?? $_GET['error']) ?></div>
 <?php endif; ?>
 
+<?php if ($exchangeOfId > 0): ?>
+<div class="alert alert-info">
+    <strong>Product Exchange Mode:</strong> This sale will be linked as an exchange replacement for Sale #<?= str_pad((string)$exchangeOfId, 5, '0', STR_PAD_LEFT) ?>.
+</div>
+<?php endif; ?>
+
 <div class="pos-wrap">
     <!-- LEFT: Catalog & Cart -->
     <div class="pos-left">
@@ -300,7 +309,7 @@ dialog.pos-dialog::backdrop { background: rgba(10, 12, 18, 0.55); backdrop-filte
                 <div class="pos-search-row">
                     <div class="pos-search-bar">
                         <svg viewBox="0 0 20 20" fill="currentColor" aria-hidden="true"><path fill-rule="evenodd" d="M8 4a4 4 0 100 8 4 4 0 000-8zM2 8a6 6 0 1110.89 3.476l4.817 4.817a1 1 0 01-1.414 1.414l-4.816-4.816A6 6 0 012 8z" clip-rule="evenodd"/></svg>
-                        <input type="search" id="productSearch" class="form-control" placeholder="Scan barcode or search name / SKU (Enter to scan)…" autocomplete="off">
+                        <input type="search" id="productSearch" class="form-control" placeholder="Scan barcode or search name, brand, or SKU (Enter to scan)…" autocomplete="off">
                         <span class="pos-kbd-hint">/ · Enter</span>
                     </div>
                     <button type="button" class="btn btn-dark" onclick="openCameraScanner()">Scan</button>
@@ -326,7 +335,7 @@ dialog.pos-dialog::backdrop { background: rgba(10, 12, 18, 0.55); backdrop-filte
                          class="prod-tile <?= ($p['stock_qty'] <= 0 && $vCnt === 0) ? 'out-of-stock' : '' ?>"
                          data-id="<?= $pid ?>"
                          data-cat="<?= (int)($p['category_id'] ?? 0) ?>"
-                         data-name="<?= e($p['name']) ?>"
+                         data-name="<?= e($p['name'] . ($p['brand_name'] ? ' ' . $p['brand_name'] : '')) ?>"
                          data-sku="<?= e($p['sku'] ?? '') ?>"
                          data-barcode="<?= e($p['barcode'] ?? '') ?>"
                          data-retail="<?= (float)$p['selling_price'] ?>"
@@ -336,6 +345,7 @@ dialog.pos-dialog::backdrop { background: rgba(10, 12, 18, 0.55); backdrop-filte
                         <span class="prod-tile__badge" data-badge-for="<?= $pid ?>">0</span>
                         <div class="prod-name" title="<?= e($p['name']) ?>"><?= e($p['name']) ?></div>
                         <div class="prod-sku">
+                            <?php if (!empty($p['brand_name'])): ?><span class="tier-tag" style="background:var(--info-bg);color:var(--info);"><?= e($p['brand_name']) ?></span><?php endif; ?>
                             <?php if ($p['sku']): ?><span><?= e($p['sku']) ?></span><?php endif; ?>
                             <?php if ($vCnt > 0): ?><span class="tier-tag"><?= $vCnt ?> variants</span><?php endif; ?>
                             <?php if ($hasBulk): ?><span class="tier-tag">Bulk</span><?php endif; ?>
@@ -580,6 +590,7 @@ dialog.pos-dialog::backdrop { background: rgba(10, 12, 18, 0.55); backdrop-filte
     <input type="hidden" name="payments_json" id="fPaymentsJson" value="[]">
     <input type="hidden" name="held_bill_id" id="fHeldBillId" value="<?= ($resumedBill && $resumeId > 0) ? $resumeId : 0 ?>">
     <input type="hidden" name="quotation_id" id="fQuotationId" value="<?= ($resumedBill && $quoteId > 0) ? $quoteId : 0 ?>">
+    <input type="hidden" name="exchange_of_sale_id" id="fExchangeOfId" value="<?= $exchangeOfId ?>">
     <input type="hidden" name="items_json" id="fItemsJson" value="[]">
 </form>
 
@@ -956,7 +967,7 @@ function renderOrder() {
                     <button type="button" class="qty-btn" onclick="changeQty(${idx}, 1)">+</button>
                 </div>
             </td>
-            <td class="cell-num">${fmt(item.price)}</td>
+            <td style="text-align:end;"><input class="item-discount-input" type="number" min="0" step="0.01" value="${item.price.toFixed(2)}" title="Manager-approved price override" onchange="setOverridePrice(${idx}, this.value)"></td>
             <td style="text-align:end;"><input class="item-discount-input" type="number" min="0" step="0.01" value="${item.itemDiscount}" onchange="setItemDiscount(${idx}, this.value)"></td>
             <td class="cell-num cell-primary">${fmt(lineTotal(item))}</td>
             <td style="text-align:end;"><button type="button" class="remove-btn" onclick="removeItem(${idx})">✕</button></td>
@@ -985,6 +996,13 @@ function setQty(idx, val) {
     renderOrder();
 }
 function setItemDiscount(idx, val) { orderItems[idx].itemDiscount = Math.max(0, parseFloat(val) || 0); renderOrder(); }
+function setOverridePrice(idx, val) {
+    const p = Math.max(0, parseFloat(val) || 0);
+    orderItems[idx].price = p;
+    orderItems[idx].overridePrice = p;
+    orderItems[idx].priceTag = 'Override (PIN)';
+    renderOrder();
+}
 function removeItem(idx) { orderItems.splice(idx, 1); renderOrder(); }
 function clearOrder() { if (!orderItems.length) return; orderItems = []; renderOrder(); window.showToast('Cart cleared.', 'info'); }
 
@@ -1004,8 +1022,9 @@ function recalc() {
     document.getElementById('tGrand').textContent        = CURR + ' ' + fmt(grand);
 
     const discPct = subtotal > 0 ? ((itemDisc + billDisc) / subtotal) * 100 : 0;
+    const hasPriceOverride = orderItems.some(i => i.overridePrice !== undefined && i.overridePrice !== null);
     const pinWrap = document.getElementById('managerPinWrap');
-    if (pinWrap) pinWrap.style.display = (discPct > MAX_DISC_PCT + 0.01) ? 'block' : 'none';
+    if (pinWrap) pinWrap.style.display = (discPct > MAX_DISC_PCT + 0.01 || hasPriceOverride) ? 'block' : 'none';
 
     currentGrandTotal = grand;
     let canSubmit = orderItems.length > 0;
@@ -1250,15 +1269,16 @@ function selectPayment(btn) {
 function submitSale() {
     if (orderItems.length === 0) return;
     const serializedItems = orderItems.map(i => ({
-        product_id:    i.id,
-        variant_id:    i.variantId || 0,
-        variant_name:  i.variantName || '',
-        unit_id:       i.unitId || 0,
-        unit_label:    i.unitLabel || 'pcs',
-        qty:           i.qty,
-        unit_price:    i.price,
-        item_discount: i.itemDiscount,
-        line_total:    lineTotal(i)
+        product_id:     i.id,
+        variant_id:     i.variantId || 0,
+        variant_name:   i.variantName || '',
+        unit_id:        i.unitId || 0,
+        unit_label:     i.unitLabel || 'pcs',
+        qty:            i.qty,
+        unit_price:     i.price,
+        override_price: (i.overridePrice !== undefined && i.overridePrice !== null) ? i.overridePrice : null,
+        item_discount:  i.itemDiscount,
+        line_total:     lineTotal(i)
     }));
 
     const serializedPayments = splitMode

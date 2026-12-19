@@ -14,12 +14,14 @@ $stmt = $pdo->prepare("
     SELECT p.*,
            c.name  AS category_name,
            sc.name AS subcategory_name,
+           b.name  AS brand_name,
            s.name  AS supplier_name,
            COALESCE(u.short_name, 'pcs') AS unit_short,
            (SELECT COUNT(*) FROM product_units pu WHERE pu.product_id = p.id) AS extra_units
     FROM products p
     LEFT JOIN categories c     ON c.id = p.category_id
     LEFT JOIN subcategories sc ON sc.id = p.subcategory_id
+    LEFT JOIN brands b         ON b.id = p.brand_id
     LEFT JOIN suppliers s      ON s.id = p.supplier_id
     LEFT JOIN units u          ON u.id = p.unit_id
     WHERE p.tenant_id = ?
@@ -42,10 +44,14 @@ include __DIR__ . '/../../includes/navbar.php';
     <div class="page-head__actions">
         <a href="<?= BASE_URL ?>/modules/categories/index.php" class="btn btn-outline-secondary btn-sm">Categories</a>
         <a href="<?= BASE_URL ?>/modules/subcategories/index.php" class="btn btn-outline-secondary btn-sm">Subcategories</a>
+        <a href="<?= BASE_URL ?>/modules/brands/index.php" class="btn btn-outline-secondary btn-sm">Brands</a>
         <a href="<?= BASE_URL ?>/modules/units/index.php" class="btn btn-outline-secondary btn-sm">Units</a>
         <a href="<?= BASE_URL ?>/modules/pricing/bulk_rules.php" class="btn btn-outline-secondary btn-sm">Bulk Pricing</a>
+        <a href="<?= BASE_URL ?>/modules/pricing/promotions.php" class="btn btn-outline-secondary btn-sm">Promotions &amp; Contracts</a>
         <a href="import.php" class="btn btn-outline-secondary btn-sm">Import CSV</a>
+        <a href="export.php" class="btn btn-outline-secondary btn-sm">Export CSV</a>
         <a href="barcode_labels.php" class="btn btn-outline-secondary btn-sm">Barcode Labels</a>
+        <a href="shelf_tags.php" class="btn btn-outline-secondary btn-sm">Shelf Tags</a>
         <a href="add.php" class="btn btn-primary">
             <svg viewBox="0 0 20 20" fill="currentColor" aria-hidden="true"><path fill-rule="evenodd" d="M10 3a1 1 0 011 1v5h5a1 1 0 110 2h-5v5a1 1 0 11-2 0v-5H4a1 1 0 110-2h5V4a1 1 0 011-1z" clip-rule="evenodd"/></svg>
             Add Product
@@ -93,10 +99,18 @@ include __DIR__ . '/../../includes/navbar.php';
                 <tr data-search-row>
                     <td data-label="ID" class="mono" style="color:var(--muted);">#<?= (int)$row['id'] ?></td>
                     <td data-label="Product">
-                        <div class="cell-primary"><?= e($row['name'] ?? '') ?></div>
-                        <div class="cell-sub" style="display:flex;gap:6px;flex-wrap:wrap;">
-                            <?php if (!empty($row['sku'])): ?><span class="sku-chip">SKU: <?= e($row['sku']) ?></span><?php endif; ?>
-                            <?php if (!empty($row['barcode'])): ?><span class="sku-chip">BC: <?= e($row['barcode']) ?></span><?php endif; ?>
+                        <div style="display:flex;align-items:center;gap:10px;">
+                            <?php if (!empty($row['image_path'])): ?>
+                            <img src="<?= BASE_URL . '/' . e($row['image_path']) ?>" alt="" style="width:36px;height:36px;object-fit:cover;border-radius:6px;border:1px solid var(--border);flex-shrink:0;">
+                            <?php endif; ?>
+                            <div>
+                                <div class="cell-primary"><?= e($row['name'] ?? '') ?></div>
+                                <div class="cell-sub" style="display:flex;gap:6px;flex-wrap:wrap;">
+                                    <?php if (!empty($row['brand_name'])): ?><span class="sku-chip" style="background:var(--info-bg);color:var(--info);"><?= e($row['brand_name']) ?></span><?php endif; ?>
+                                    <?php if (!empty($row['sku'])): ?><span class="sku-chip">SKU: <?= e($row['sku']) ?></span><?php endif; ?>
+                                    <?php if (!empty($row['barcode'])): ?><span class="sku-chip">BC: <?= e($row['barcode']) ?></span><?php endif; ?>
+                                </div>
+                            </div>
                         </div>
                     </td>
                     <td data-label="Category">

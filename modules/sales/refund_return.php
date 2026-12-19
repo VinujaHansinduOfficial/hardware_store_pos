@@ -156,8 +156,9 @@ include __DIR__ . '/../../includes/navbar.php';
                     <input id="retPin" type="password" name="manager_pin" class="form-control mono" inputmode="numeric" minlength="4" maxlength="10" required placeholder="4-6 digit Manager PIN" autocomplete="off">
                 </div>
                 <?php endif; ?>
-                <div class="span-2">
+                <div class="span-2" style="display:flex;gap:10px;flex-wrap:wrap;align-items:center;">
                     <button type="submit" class="btn btn-danger">Process Return &amp; Refund</button>
+                    <a href="pos.php?exchange_of=<?= (int)$sale['id'] ?><?= !empty($sale['customer_id']) ? '&customer_id=' . (int)$sale['customer_id'] : '' ?>" class="btn btn-primary">Issue Product Exchange in POS →</a>
                 </div>
             </div>
         </div>

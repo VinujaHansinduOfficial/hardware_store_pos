@@ -21,7 +21,7 @@ class BackupService
 
     public static function encryptionKey(): string
     {
-        $envKey = getenv('BACKUP_ENCRYPTION_KEY');
+        $envKey = getenv('BACKUP_KEY') ?: getenv('BACKUP_ENCRYPTION_KEY');
         if ($envKey && strlen($envKey) >= 16) {
             return hash('sha256', $envKey, true);
         }
@@ -104,6 +104,81 @@ class BackupService
             'encrypted' => $canEncrypt,
             'sha256'    => $hash,
             'tables'    => count($tables),
+        ];
+    }
+
+    /**
+     * Verifies a backup snapshot on disk without modifying the live database:
+     * 1. Confirms file exists and matches the recorded SHA-256 digest (tamper detection).
+     * 2. If AES-256-CBC encrypted, decrypts in memory and verifies valid SQL dump markers.
+     * 3. Records verified_at & verification_status on backup_logs.
+     */
+    public static function verifyBackup(PDO $pdo, string $filename): array
+    {
+        $fname = basename($filename);
+        if (!preg_match('/^backup_\d{8}_\d{6}\.sql(\.enc)?$/', $fname)) {
+            throw new RuntimeException('Invalid backup filename.');
+        }
+
+        $path = self::backupDir() . DIRECTORY_SEPARATOR . $fname;
+        if (!is_file($path)) {
+            throw new RuntimeException("Backup file '{$fname}' does not exist on disk.");
+        }
+
+        $st = $pdo->prepare("SELECT * FROM backup_logs WHERE filename = ? ORDER BY id DESC LIMIT 1");
+        $st->execute([$fname]);
+        $logRow = $st->fetch();
+
+        $payload = file_get_contents($path);
+        if ($payload === false || $payload === '') {
+            throw new RuntimeException('Backup file could not be read or is empty.');
+        }
+
+        $actualHash = hash('sha256', $payload);
+        if ($logRow && !empty($logRow['sha256_hash']) && !hash_equals((string)$logRow['sha256_hash'], $actualHash)) {
+            $pdo->prepare("UPDATE backup_logs SET verified_at = NOW(), verification_status = 'tampered_hash_mismatch' WHERE id = ?")
+                ->execute([(int)$logRow['id']]);
+            throw new RuntimeException('Integrity verification FAILED: SHA-256 checksum mismatch (file may be corrupted or tampered).');
+        }
+
+        $sql = $payload;
+        $isEnc = str_ends_with($fname, '.enc') || str_starts_with($payload, "HWPOS_AES256_V1\n");
+        if ($isEnc) {
+            $header = "HWPOS_AES256_V1\n";
+            if (!str_starts_with($payload, $header) || strlen($payload) <= strlen($header) + 16) {
+                throw new RuntimeException('Encrypted backup header is malformed.');
+            }
+            $rest = substr($payload, strlen($header));
+            $iv = substr($rest, 0, 16);
+            $cipher = substr($rest, 16);
+            $decrypted = openssl_decrypt($cipher, 'AES-256-CBC', self::encryptionKey(), OPENSSL_RAW_DATA, $iv);
+            if ($decrypted === false) {
+                if ($logRow) {
+                    $pdo->prepare("UPDATE backup_logs SET verified_at = NOW(), verification_status = 'decrypt_failed' WHERE id = ?")
+                        ->execute([(int)$logRow['id']]);
+                }
+                throw new RuntimeException('AES-256-CBC decryption FAILED. Check BACKUP_KEY / BACKUP_ENCRYPTION_KEY.');
+            }
+            $sql = $decrypted;
+        }
+
+        if (!str_contains($sql, 'SET FOREIGN_KEY_CHECKS=0;') || !str_contains($sql, 'SET FOREIGN_KEY_CHECKS=1;')) {
+            throw new RuntimeException('Decrypted SQL payload is missing expected dump boundary markers.');
+        }
+
+        $tableCreates = substr_count($sql, 'DROP TABLE IF EXISTS ');
+        if ($logRow) {
+            $pdo->prepare("UPDATE backup_logs SET verified_at = NOW(), verification_status = 'verified_ok' WHERE id = ?")
+                ->execute([(int)$logRow['id']]);
+        }
+
+        return [
+            'filename'      => $fname,
+            'verified'      => true,
+            'encrypted'     => $isEnc,
+            'sha256'        => $actualHash,
+            'table_creates' => $tableCreates,
+            'sql_bytes'     => strlen($sql),
         ];
     }
 

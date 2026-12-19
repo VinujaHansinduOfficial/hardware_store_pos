@@ -5,8 +5,11 @@ require_once __DIR__ . '/../../includes/helpers.php';
 
 use App\Core\Auth;
 use App\Core\Flash;
+use App\Core\TenantScope;
+use App\Services\SubscriptionService;
 
 Auth::requirePermission($pdo, 'users.manage');
+$tenantId = TenantScope::id($pdo);
 $roles = $pdo->query("SELECT * FROM roles ORDER BY id ASC")->fetchAll();
 $errors = [];
 
@@ -23,15 +26,23 @@ if (is_post()) {
     if (strlen($password) < 6) $errors[] = 'Password must be at least 6 characters.';
 
     if (empty($errors)) {
+        try {
+            SubscriptionService::assertWithinQuota($pdo, $tenantId, 'users');
+        } catch (RuntimeException $e) {
+            $errors[] = $e->getMessage();
+        }
+    }
+
+    if (empty($errors)) {
         $chk = $pdo->prepare("SELECT id FROM users WHERE username = ?");
         $chk->execute([$username]);
         if ($chk->fetch()) {
             $errors[] = 'Username "' . $username . '" is already taken.';
         } else {
             $pdo->prepare("
-                INSERT INTO users (role_id, full_name, username, email, password_hash, is_active)
-                VALUES (?, ?, ?, ?, ?, 1)
-            ")->execute([$roleId, $fullName, $username, $email ?: null, password_hash($password, PASSWORD_DEFAULT)]);
+                INSERT INTO users (tenant_id, role_id, full_name, username, email, password_hash, is_active)
+                VALUES (?, ?, ?, ?, ?, ?, 1)
+            ")->execute([$tenantId, $roleId, $fullName, $username, $email ?: null, password_hash($password, PASSWORD_DEFAULT)]);
             Flash::set('success', "Staff account '{$username}' created.");
             redirect('index.php');
         }

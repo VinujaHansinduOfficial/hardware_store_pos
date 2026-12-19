@@ -79,6 +79,7 @@ include __DIR__ . '/../../includes/navbar.php';
     </div>
     <div class="page-head__actions">
         <a href="<?= BASE_URL ?>/modules/branches/index.php" class="btn btn-outline-secondary btn-sm">Branches</a>
+        <a href="locations.php" class="btn btn-outline-secondary btn-sm">Bins &amp; Cycle Counts</a>
         <a href="transfers.php" class="btn btn-primary btn-sm">Transfer Stock Between Warehouses</a>
     </div>
 </div>

@@ -30,6 +30,36 @@ class SaleService
         return defined('DEFAULT_TAX_RATE') ? (float)DEFAULT_TAX_RATE : 0.0;
     }
 
+    public static function getReceiptSettings(PDO $pdo, int $tenantId): array
+    {
+        $kv = [];
+        try {
+            $st = $pdo->prepare("SELECT setting_key, setting_value FROM store_settings WHERE tenant_id = ?");
+            $st->execute([$tenantId]);
+            foreach ($st->fetchAll() as $r) {
+                $kv[$r['setting_key']] = $r['setting_value'];
+            }
+        } catch (\Throwable $e) {
+            // fallback
+        }
+        return [
+            'receipt_header'   => $kv['receipt_header'] ?? 'Hardware & Building Supplies',
+            'receipt_address'  => $kv['receipt_address'] ?? '',
+            'receipt_phone'    => $kv['receipt_phone'] ?? '',
+            'receipt_footer'   => $kv['receipt_footer'] ?? 'Thank you for your purchase!',
+            'receipt_show_sku' => ($kv['receipt_show_sku'] ?? '1') === '1',
+            'tax_label'        => $kv['tax_label'] ?? 'VAT',
+            'tax_reg_no'       => $kv['tax_reg_no'] ?? '',
+        ];
+    }
+
+    public static function generateInvoiceNumber(PDO $pdo): string
+    {
+        $next = (int)$pdo->query("SELECT COALESCE(MAX(id), 0) + 1 FROM sales")->fetchColumn();
+        $rand = strtoupper(substr(bin2hex(random_bytes(2)), 0, 3));
+        return 'INV-' . date('Ymd') . '-' . str_pad((string)$next, 5, '0', STR_PAD_LEFT) . '-' . $rand;
+    }
+
     public static function getPayments(PDO $pdo, int $saleId, int $tenantId): array
     {
         $st = $pdo->prepare("
@@ -190,6 +220,7 @@ class SaleService
         $isOutstanding  = !empty($payload['is_outstanding']) ? 1 : 0;
         $heldBillId     = (int)($payload['held_bill_id'] ?? 0);
         $quotationId    = (int)($payload['quotation_id'] ?? 0);
+        $exchangeOfId   = (int)($payload['exchange_of_sale_id'] ?? 0);
         $projectId      = (int)($payload['project_id'] ?? 0);
         $managerPin     = trim((string)($payload['manager_pin'] ?? ''));
         $branchId       = $branchId ?: WarehouseService::getDefaultBranchId($pdo);
@@ -245,12 +276,14 @@ class SaleService
                 }
             }
 
-            // 3. Server-authoritative line re-pricing (ignores client unit_price and line_total)
+            // 3. Server-authoritative line re-pricing (with optional Manager-PIN-protected price override & min_selling_price guard)
             $resolvedLines = [];
             $grossTotalCents = 0;
             $itemDiscountTotalCents = 0;
             $subtotalAfterItemDiscCents = 0;
             $taxTotalCents = 0;
+            $priceOverrideApprover = null;
+            $priceOverridesUsed = [];
 
             foreach ($items as $raw) {
                 $pid = (int)($raw['product_id'] ?? 0);
@@ -261,11 +294,46 @@ class SaleService
                     throw new RuntimeException('Each sale item must have a valid product and positive quantity.');
                 }
 
-                $priced = PricingService::resolveLinePricing($pdo, $tenantId, $pid, $vid, $uid, $qty, $priceTier, $customer);
+                $priced = PricingService::resolveLinePricing($pdo, $tenantId, $pid, $vid, $uid, $qty, $priceTier, $customer, $branchId);
+                $overrideCents = null;
+                $overrideById  = null;
+
+                // Explicit Manager-approved price override
+                if (isset($raw['override_price']) && $raw['override_price'] !== '' && $raw['override_price'] !== null) {
+                    $reqOverrideCents = max(0, Money::toCents((float)$raw['override_price']));
+                    if ($reqOverrideCents !== $priced['unit_cents']) {
+                        if ($priceOverrideApprover === null) {
+                            $priceOverrideApprover = $managerPin !== '' ? Auth::verifyManagerPin($pdo, $managerPin, $tenantId) : null;
+                        }
+                        if (!$priceOverrideApprover) {
+                            throw new RuntimeException("Price override on {$priced['product_name']} requires a valid Manager PIN.");
+                        }
+                        $priced['unit_cents'] = $reqOverrideCents;
+                        $priced['gross_cents'] = Money::mulQty($reqOverrideCents, $qty);
+                        $overrideCents = $reqOverrideCents;
+                        $overrideById  = (int)$priceOverrideApprover['id'];
+                        $priceOverridesUsed[] = ['product_id' => $pid, 'override_price' => Money::fromCents($reqOverrideCents)];
+                    }
+                }
+
                 $lineGrossCents = $priced['gross_cents'];
                 $reqItemDiscCents = max(0, Money::toCents((float)($raw['item_discount'] ?? 0)));
                 $itemDiscCents = min($reqItemDiscCents, $lineGrossCents);
                 $lineNetCents = $lineGrossCents - $itemDiscCents;
+
+                // Enforce product minimum selling price floor unless Manager PIN authorized
+                $minFloorTotal = Money::mulQty((int)($priced['min_selling_cents'] ?? 0), $qty);
+                if ($minFloorTotal > 0 && $lineNetCents < $minFloorTotal) {
+                    if ($priceOverrideApprover === null) {
+                        $priceOverrideApprover = $managerPin !== '' ? Auth::verifyManagerPin($pdo, $managerPin, $tenantId) : null;
+                    }
+                    if (!$priceOverrideApprover) {
+                        throw new RuntimeException(
+                            "Net price for {$priced['product_name']} falls below minimum selling price (" .
+                            Money::formatDecimal((int)$priced['min_selling_cents']) . "). Manager PIN required."
+                        );
+                    }
+                }
 
                 $grossTotalCents += $lineGrossCents;
                 $itemDiscountTotalCents += $itemDiscCents;
@@ -273,6 +341,8 @@ class SaleService
 
                 $priced['item_discount_cents'] = $itemDiscCents;
                 $priced['line_total_cents'] = $lineNetCents;
+                $priced['override_cents'] = $overrideCents;
+                $priced['override_by'] = $overrideById;
                 $resolvedLines[] = $priced;
             }
 
@@ -317,7 +387,8 @@ class SaleService
             $changeCents = $pay['change_cents'];
             $tenderedCents = $pay['tendered_cents'];
 
-            // 7. Atomic credit-limit check under FOR UPDATE lock (for full or partial credit splits)
+            // 7. Atomic credit-limit check under FOR UPDATE lock (optional Manager PIN override allowed)
+            $creditOverrideApprover = null;
             if ($creditCents > 0) {
                 if ($customer === null) {
                     throw new RuntimeException('A customer account must be selected for credit / outstanding payments.');
@@ -327,11 +398,15 @@ class SaleService
                     $currentBalCents = Money::toCents((float)($customer['outstanding_balance'] ?? 0));
                     $projectedCents = $currentBalCents + $creditCents;
                     if ($projectedCents > $limitCents) {
-                        throw new RuntimeException(
-                            "Credit limit exceeded for {$customer['name']}. Limit: " .
-                            Money::formatDecimal($limitCents) .
-                            ", Projected Balance: " . Money::formatDecimal($projectedCents)
-                        );
+                        $creditOverrideApprover = $managerPin !== '' ? Auth::verifyManagerPin($pdo, $managerPin, $tenantId) : null;
+                        if (!$creditOverrideApprover) {
+                            throw new RuntimeException(
+                                "Credit limit exceeded for {$customer['name']}. Limit: " .
+                                Money::formatDecimal($limitCents) .
+                                ", Projected Balance: " . Money::formatDecimal($projectedCents) .
+                                ". Manager PIN required to override."
+                            );
+                        }
                     }
                 }
             }
@@ -350,16 +425,18 @@ class SaleService
             }
 
             $status = $creditCents > 0 ? 'outstanding' : 'completed';
+            $invoiceNumber = self::generateInvoiceNumber($pdo);
 
             // 9. Insert sale header
             $stmt = $pdo->prepare("
                 INSERT INTO sales
-                    (tenant_id, customer_id, user_id, shift_id, branch_id, warehouse_id, quotation_id, project_id,
+                    (invoice_number, tenant_id, customer_id, user_id, shift_id, branch_id, warehouse_id, quotation_id, exchange_of_sale_id, project_id,
                      payment_method, price_tier, bill_discount, tax_rate, tax_amount, total_amount, net_amount,
                      paid_amount, balance_due, amount_tendered, change_due, sale_date, status)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NOW(), ?)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NOW(), ?)
             ");
             $stmt->execute([
+                $invoiceNumber,
                 $tenantId,
                 $customerId ?: null,
                 $userId ?: null,
@@ -367,6 +444,7 @@ class SaleService
                 $branchId ?: null,
                 $warehouseId ?: null,
                 $quotationId ?: null,
+                $exchangeOfId ?: null,
                 $projectId ?: null,
                 $pay['summary_method'],
                 $priceTier,
@@ -401,8 +479,8 @@ class SaleService
             // 11. Insert sale items & deduct inventory with strict server-side stock checks
             $itemStmt = $pdo->prepare("
                 INSERT INTO sale_items
-                    (sale_id, product_id, variant_id, variant_name, unit_id, unit_label, qty, base_qty, unit_price, item_discount, line_total)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    (sale_id, product_id, variant_id, variant_name, unit_id, unit_label, qty, base_qty, unit_price, override_price, override_by, item_discount, line_total)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             ");
 
             foreach ($resolvedLines as $line) {
@@ -416,6 +494,8 @@ class SaleService
                     $line['qty'],
                     $line['base_qty'],
                     Money::formatDecimal($line['unit_cents']),
+                    $line['override_cents'] !== null ? Money::formatDecimal($line['override_cents']) : null,
+                    $line['override_by'],
                     Money::formatDecimal($line['item_discount_cents']),
                     Money::formatDecimal($line['line_total_cents']),
                 ]);
@@ -463,6 +543,19 @@ class SaleService
                     'approved_by'      => $overrideApprover['username'] ?? $overrideApprover['full_name'],
                 ], $userId, $tenantId);
             }
+            if (!empty($priceOverridesUsed) && $priceOverrideApprover) {
+                AuditService::log($pdo, 'sale.price_override', 'sale', $saleId, [
+                    'overrides'   => $priceOverridesUsed,
+                    'approved_by' => $priceOverrideApprover['username'] ?? $priceOverrideApprover['full_name'],
+                ], $userId, $tenantId);
+            }
+            if ($creditOverrideApprover) {
+                AuditService::log($pdo, 'sale.credit_override', 'sale', $saleId, [
+                    'customer_id' => $customerId,
+                    'credit_amt'  => Money::fromCents($creditCents),
+                    'approved_by' => $creditOverrideApprover['username'] ?? $creditOverrideApprover['full_name'],
+                ], $userId, $tenantId);
+            }
 
             if ($startedTx) {
                 $pdo->commit();
@@ -471,6 +564,7 @@ class SaleService
             return [
                 'status'         => 'synced',
                 'sale_id'        => $saleId,
+                'invoice_number' => $invoiceNumber,
                 'payment_method' => $pay['summary_method'],
                 'subtotal_cents' => $subtotalAfterItemDiscCents,
                 'discount_cents' => $billDiscCents,

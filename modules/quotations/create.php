@@ -4,19 +4,29 @@ require_once __DIR__ . '/../../config/database.php';
 require_once __DIR__ . '/../../includes/helpers.php';
 
 use App\Core\Auth;
+use App\Core\ErrorHandler;
 use App\Core\Flash;
+use App\Core\TenantScope;
 use App\Services\QuotationService;
+use App\Services\SaleService;
 
 Auth::requirePermission($pdo, 'quotations.manage');
+$tenantId = TenantScope::id($pdo);
+$defaultTaxRate = SaleService::getStoreTaxRate($pdo, $tenantId);
 
-$customers = $pdo->query("SELECT id, name, phone FROM customers WHERE is_active = 1 ORDER BY name ASC")->fetchAll();
-$products  = $pdo->query("
+$cSt = $pdo->prepare("SELECT id, name, phone FROM customers WHERE is_active = 1 AND tenant_id = ? ORDER BY name ASC");
+$cSt->execute([$tenantId]);
+$customers = $cSt->fetchAll();
+
+$pSt = $pdo->prepare("
     SELECT p.id, p.name, p.sku, p.unit_id, p.selling_price, p.stock_qty, COALESCE(u.short_name, 'pcs') AS unit_short
     FROM products p
     LEFT JOIN units u ON u.id = p.unit_id
-    WHERE p.is_active = 1
+    WHERE p.is_active = 1 AND p.tenant_id = ?
     ORDER BY p.name ASC
-")->fetchAll();
+");
+$pSt->execute([$tenantId]);
+$products = $pSt->fetchAll();
 
 $error = '';
 if (is_post()) {
@@ -25,6 +35,9 @@ if (is_post()) {
     $custPhone  = trim($_POST['customer_phone'] ?? '');
     $validUntil = $_POST['valid_until'] ?? date('Y-m-d', strtotime('+14 days'));
     $discount   = (float)($_POST['discount'] ?? 0);
+    $transport  = (float)($_POST['transport_charge'] ?? 0);
+    $taxRate    = (float)($_POST['tax_rate'] ?? $defaultTaxRate);
+    $initStatus = (string)($_POST['status'] ?? 'sent');
     $notes      = trim($_POST['notes'] ?? '');
 
     $items = [];
@@ -43,11 +56,14 @@ if (is_post()) {
     }
 
     try {
-        $qid = QuotationService::create($pdo, $cid, $custName, $custPhone, $validUntil, $discount, $items, $notes, Auth::id());
+        $qid = QuotationService::create($pdo, $cid, $custName, $custPhone, $validUntil, $discount, $items, $notes, Auth::id(), $transport, $taxRate, $initStatus, null, $tenantId);
         Flash::set('success', 'Quotation created successfully.');
         redirect('view.php?id=' . $qid);
-    } catch (Throwable $e) {
+    } catch (RuntimeException $e) {
         $error = $e->getMessage();
+    } catch (Throwable $e) {
+        ErrorHandler::log('QUOTE_CREATE_ERR', $e->getMessage());
+        $error = 'Unable to save quotation.';
     }
 }
 
@@ -125,12 +141,28 @@ include __DIR__ . '/../../includes/navbar.php';
                     <textarea id="qtNotes" name="notes" rows="2" class="form-control" placeholder="Prices valid for 14 days. Subject to stock availability."></textarea>
                 </div>
                 <div>
-                    <label class="form-label" for="qtDisc">Overall Quotation Discount (<?= CURRENCY ?>)</label>
+                    <label class="form-label" for="qtDisc">Quotation Discount (<?= CURRENCY ?>)</label>
                     <input id="qtDisc" type="number" name="discount" class="form-control mono" min="0" step="0.01" value="0.00" oninput="recalcQt()">
-                    <div style="display:flex;justify-content:space-between;margin-top:10px;font-weight:800;font-family:var(--font-display);font-size:1.15rem;">
-                        <span>Quoted Total:</span>
-                        <span style="color:var(--primary);" id="qtGrand"><?= CURRENCY ?> 0.00</span>
-                    </div>
+                </div>
+                <div>
+                    <label class="form-label" for="qtTrans">Transportation Charge (<?= CURRENCY ?>)</label>
+                    <input id="qtTrans" type="number" name="transport_charge" class="form-control mono" min="0" step="0.01" value="0.00" oninput="recalcQt()">
+                </div>
+                <div>
+                    <label class="form-label" for="qtTax">Applicable Tax / VAT (%)</label>
+                    <input id="qtTax" type="number" name="tax_rate" class="form-control mono" min="0" max="50" step="0.01" value="<?= e($defaultTaxRate) ?>" oninput="recalcQt()">
+                </div>
+                <div>
+                    <label class="form-label" for="qtStat">Initial Status</label>
+                    <select id="qtStat" name="status" class="form-select">
+                        <option value="sent">Sent</option>
+                        <option value="draft">Draft</option>
+                        <option value="pending">Pending Approval</option>
+                    </select>
+                </div>
+                <div class="span-2" style="display:flex;justify-content:space-between;align-items:center;padding:12px 14px;background:var(--surface-subtle);border:1px solid var(--border);border-radius:var(--radius-sm);font-weight:800;font-family:var(--font-display);font-size:1.15rem;">
+                    <span>Quoted Grand Total (incl. Tax &amp; Transport):</span>
+                    <span style="color:var(--primary);" id="qtGrand"><?= CURRENCY ?> 0.00</span>
                 </div>
                 <div class="span-2 form-actions">
                     <button type="submit" class="btn btn-primary">Save &amp; Preview Quotation</button>
@@ -194,8 +226,12 @@ function recalcQt() {
         sub += line;
         tr.querySelector('.qt-line').textContent = CURR + ' ' + line.toFixed(2).replace(/\B(?=(\d{3})+(?!\d))/g, ',');
     });
-    const billDisc = Math.max(0, parseFloat(document.getElementById('qtDisc').value) || 0);
-    const grand = Math.max(0, sub - billDisc);
+    const billDisc  = Math.max(0, parseFloat(document.getElementById('qtDisc').value) || 0);
+    const transport = Math.max(0, parseFloat(document.getElementById('qtTrans')?.value) || 0);
+    const taxRate   = Math.max(0, parseFloat(document.getElementById('qtTax')?.value) || 0);
+    const taxable   = Math.max(0, sub - billDisc);
+    const taxAmt    = Math.round(taxable * (taxRate / 100) * 100) / 100;
+    const grand     = taxable + taxAmt + transport;
     document.getElementById('qtGrand').textContent = CURR + ' ' + grand.toFixed(2).replace(/\B(?=(\d{3})+(?!\d))/g, ',');
 }
 

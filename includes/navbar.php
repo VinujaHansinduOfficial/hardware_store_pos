@@ -1,6 +1,7 @@
 <?php
 use App\Core\Auth;
 use App\Core\TenantScope;
+use App\Services\NotificationService;
 
 Auth::requireLogin();
 $authUser = Auth::user();
@@ -20,14 +21,16 @@ $navIsActive = static function (array $prefixes) use ($currentUri): bool {
     return false;
 };
 
-// Live low-stock alert count (tenant-scoped) + active branch name
+// Live low-stock alert count + unread notifications (tenant-scoped) + active branch name
 $lowStockAlertCount = 0;
+$unreadNotifCount = 0;
 $activeBranchName = '';
 try {
     $navTenantId = TenantScope::id($pdo);
     $lsSt = $pdo->prepare("SELECT COUNT(*) FROM products WHERE tenant_id = ? AND is_active = 1 AND stock_qty <= reorder_level");
     $lsSt->execute([$navTenantId]);
     $lowStockAlertCount = (int)$lsSt->fetchColumn();
+    $unreadNotifCount = NotificationService::unreadCount($pdo, $navTenantId, Auth::id());
     $abId = Auth::activeBranchId($pdo);
     if ($abId > 0) {
         $bSt = $pdo->prepare("SELECT name FROM branches WHERE id = ? AND tenant_id = ?");
@@ -50,7 +53,7 @@ $navItems = [
     [
         'label' => 'Products',
         'href'  => BASE_URL . '/modules/products/index.php',
-        'match' => ['/modules/products/', '/modules/categories/', '/modules/subcategories/', '/modules/units/', '/modules/pricing/'],
+        'match' => ['/modules/products/', '/modules/categories/', '/modules/subcategories/', '/modules/brands/', '/modules/units/', '/modules/pricing/'],
         'perm'  => 'products.manage',
         'icon'  => '<path d="M4 3a2 2 0 100 4h12a2 2 0 100-4H4z"/><path fill-rule="evenodd" d="M3 8h14v7a2 2 0 01-2 2H5a2 2 0 01-2-2V8zm5 3a1 1 0 011-1h2a1 1 0 110 2H9a1 1 0 01-1-1z" clip-rule="evenodd"/>',
         'cta'   => false,
@@ -66,7 +69,7 @@ $navItems = [
     [
         'label' => 'Purchases',
         'href'  => BASE_URL . '/modules/purchases/orders.php',
-        'match' => ['/modules/purchases/orders.php', '/modules/purchases/purchase_order.php', '/modules/purchases/grn.php'],
+        'match' => ['/modules/purchases/orders.php', '/modules/purchases/purchase_order.php', '/modules/purchases/grn.php', '/modules/purchases/requisitions.php', '/modules/purchases/returns.php'],
         'perm'  => 'purchases.manage',
         'icon'  => '<path d="M8 16.5a1.5 1.5 0 11-3 0 1.5 1.5 0 013 0zM15 16.5a1.5 1.5 0 11-3 0 1.5 1.5 0 013 0z"/><path d="M3 4a1 1 0 00-1 1v10a1 1 0 001 1h1.05a2.5 2.5 0 014.9 0H11a1 1 0 001-1V5a1 1 0 00-1-1H3z"/><path d="M14 7h2l2 5v2h-1.05a2.5 2.5 0 00-4.9 0H11V7h3z"/>',
         'cta'   => false,
@@ -96,11 +99,43 @@ $navItems = [
         'cta'   => false,
     ],
     [
+        'label' => 'Ledger',
+        'href'  => BASE_URL . '/modules/accounting/index.php',
+        'match' => ['/modules/accounting/'],
+        'perm'  => 'accounting.manage',
+        'icon'  => '<path fill-rule="evenodd" d="M6 2a2 2 0 00-2 2v12a2 2 0 002 2h8a2 2 0 002-2V4a2 2 0 00-2-2H6zm1 4a1 1 0 011-1h4a1 1 0 110 2H8a1 1 0 01-1-1zm0 4a1 1 0 011-1h4a1 1 0 110 2H8a1 1 0 01-1-1zm0 4a1 1 0 011-1h2a1 1 0 110 2H8a1 1 0 01-1-1z" clip-rule="evenodd"/>',
+        'cta'   => false,
+    ],
+    [
         'label' => 'Reports',
         'href'  => BASE_URL . '/modules/reports/profit_loss.php',
         'match' => ['/modules/reports/', '/modules/sales/daily_summary.php', '/modules/purchases/history.php'],
         'perm'  => 'reports.view',
         'icon'  => '<path d="M2 11a1 1 0 011-1h2a1 1 0 011 1v5a1 1 0 01-1 1H3a1 1 0 01-1-1v-5zM8 7a1 1 0 011-1h2a1 1 0 011 1v9a1 1 0 01-1 1H9a1 1 0 01-1-1V7zm6-4a1 1 0 011-1h2a1 1 0 011 1v13a1 1 0 01-1 1h-2a1 1 0 01-1-1V3z"/>',
+        'cta'   => false,
+    ],
+    [
+        'label' => 'AI Insights',
+        'href'  => BASE_URL . '/modules/ai/forecasting.php',
+        'match' => ['/modules/ai/'],
+        'perm'  => 'ai.view',
+        'icon'  => '<path d="M11 3a1 1 0 10-2 0v1a1 1 0 102 0V3zM15.657 5.757a1 1 0 00-1.414-1.414l-.707.707a1 1 0 001.414 1.414l.707-.707zM18 10a1 1 0 01-1 1h-1a1 1 0 110-2h1a1 1 0 011 1zM5.05 6.464A1 1 0 106.464 5.05l-.707-.707a1 1 0 00-1.414 1.414l.707.707zM5 10a1 1 0 01-1 1H3a1 1 0 110-2h1a1 1 0 011 1zM8 16v-1h4v1a2 2 0 11-4 0zM12 14c.015-.34.208-.646.477-.859a4 4 0 10-4.954 0c.27.213.462.519.476.859h4.002z"/>',
+        'cta'   => false,
+    ],
+    [
+        'label' => 'Online Store',
+        'href'  => BASE_URL . '/modules/online_orders/index.php',
+        'match' => ['/modules/online_orders/'],
+        'perm'  => 'online_orders.manage',
+        'icon'  => '<path d="M3 1a1 1 0 000 2h1.22l.305 1.222a.997.997 0 00.01.042l1.358 5.43-.893.892C3.74 11.846 4.632 14 6.414 14H15a1 1 0 000-2H6.414l1-1H14a1 1 0 00.894-.553l3-6A1 1 0 0017 3H6.28l-.31-1.243A1 1 0 005 1H3z"/>',
+        'cta'   => false,
+    ],
+    [
+        'label' => 'Mobile PWA',
+        'href'  => BASE_URL . '/modules/mobile/inventory.php',
+        'match' => ['/modules/mobile/'],
+        'perm'  => 'mobile.inventory',
+        'icon'  => '<path fill-rule="evenodd" d="M7 2a2 2 0 00-2 2v12a2 2 0 002 2h6a2 2 0 002-2V4a2 2 0 00-2-2H7zm3 14a1 1 0 100-2 1 1 0 000 2z" clip-rule="evenodd"/>',
         'cta'   => false,
     ],
     [
@@ -152,6 +187,17 @@ $navItems = [
         </a>
 
         <nav class="site-nav" aria-label="Primary">
+            <a href="<?= BASE_URL ?>/modules/notifications/index.php"
+               class="nav-pill"
+               style="width:auto;padding:7px 10px;position:relative;"
+               title="<?= $unreadNotifCount ?> unread notification<?= $unreadNotifCount === 1 ? '' : 's' ?>"
+               <?= str_contains($currentUri, '/modules/notifications/') ? 'aria-current="page"' : '' ?>>
+                <svg viewBox="0 0 20 20" fill="currentColor" aria-hidden="true"><path d="M2.003 5.884L10 9.882l7.997-3.998A2 2 0 0016 4H4a2 2 0 00-1.997 1.884z"/><path d="M18 8.118l-8 4-8-4V14a2 2 0 002 2h12a2 2 0 002-2V8.118z"/></svg>
+                <?php if ($unreadNotifCount > 0): ?>
+                <span style="background:var(--primary);color:#fff;font-family:var(--font-mono);font-size:0.65rem;font-weight:700;padding:1px 6px;border-radius:999px;line-height:1.3;"><?= $unreadNotifCount ?></span>
+                <?php endif; ?>
+            </a>
+
             <?php if (Auth::can($pdo, 'inventory.manage')): ?>
             <a href="<?= BASE_URL ?>/modules/inventory/low_stock.php"
                class="nav-pill"

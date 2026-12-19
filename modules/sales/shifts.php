@@ -21,6 +21,13 @@ if (is_post()) {
             $notes = trim((string)($_POST['notes'] ?? ''));
             $sid = ShiftService::openShift($pdo, $userId, $tenantId, Auth::activeBranchId($pdo), $float, $notes);
             Flash::set('success', "Shift #{$sid} opened with cash float of " . format_money($float) . '.');
+        } elseif ($action === 'cash_movement') {
+            $sid    = (int)($_POST['shift_id'] ?? 0);
+            $dir    = (string)($_POST['direction'] ?? 'out');
+            $amt    = (float)($_POST['amount'] ?? 0);
+            $reason = trim((string)($_POST['reason'] ?? ''));
+            ShiftService::recordCashMovement($pdo, $sid, $dir, $amt, $reason, $userId, $tenantId);
+            Flash::set('success', ($dir === 'in' ? 'Cash addition' : 'Drawer expense') . ' of ' . format_money($amt) . ' recorded.');
         } elseif ($action === 'close_shift') {
             $sid    = (int)($_POST['shift_id'] ?? 0);
             $actual = (float)($_POST['actual_cash'] ?? 0);
@@ -40,6 +47,7 @@ if (is_post()) {
 
 $openShift = ShiftService::getOpenShift($pdo, $userId, $tenantId);
 $liveSummary = $openShift ? ShiftService::summarizeShift($pdo, $openShift) : null;
+$shiftMovements = $openShift ? ShiftService::getCashMovements($pdo, (int)$openShift['id'], $tenantId) : [];
 
 $histStmt = $pdo->prepare("
     SELECT s.*, u.full_name AS cashier_name, b.name AS branch_name
@@ -89,8 +97,53 @@ include __DIR__ . '/../../includes/navbar.php';
         <div>
             <div class="kpi-card__label">Expected Cash in Drawer</div>
             <div class="kpi-card__value" style="color:var(--primary);"><?= format_money($liveSummary['expected_cash']) ?></div>
-            <div class="kpi-card__meta">Non-cash: <?= format_money($liveSummary['non_cash_sales']) ?> · Credit: <?= format_money($liveSummary['credit_sales']) ?></div>
+            <div class="kpi-card__meta">In: +<?= format_money($liveSummary['cash_additions']) ?> · Out: −<?= format_money($liveSummary['cash_expenses']) ?> · Non-cash: <?= format_money($liveSummary['non_cash_sales']) ?></div>
         </div>
+    </div>
+</section>
+
+<!-- Mid-Shift Cash Additions / Drawer Expenses -->
+<section class="card form-card" style="margin-block-end:18px;">
+    <div class="card-header"><h2 class="card-header__title">Record Cash Addition / Drawer Expense</h2></div>
+    <div class="card-body">
+        <form method="post" style="display:grid;grid-template-columns:160px 150px 1fr auto;gap:10px;align-items:end;">
+            <?= csrf_field() ?>
+            <input type="hidden" name="action" value="cash_movement">
+            <input type="hidden" name="shift_id" value="<?= (int)$openShift['id'] ?>">
+            <div>
+                <label class="form-label" for="cmDir">Type</label>
+                <select id="cmDir" name="direction" class="form-select">
+                    <option value="out">Cash Out (Expense)</option>
+                    <option value="in">Cash In (Addition)</option>
+                </select>
+            </div>
+            <div>
+                <label class="form-label" for="cmAmt">Amount (<?= CURRENCY ?>)</label>
+                <input id="cmAmt" type="number" name="amount" class="form-control mono" min="0.01" step="0.01" required>
+            </div>
+            <div>
+                <label class="form-label" for="cmReason">Reason *</label>
+                <input id="cmReason" type="text" name="reason" class="form-control" required placeholder="e.g. Paid loader transport, added small change">
+            </div>
+            <button type="submit" class="btn btn-dark">Record</button>
+        </form>
+        <?php if (!empty($shiftMovements)): ?>
+        <div class="table-responsive" style="margin-top:12px;">
+            <table class="table">
+                <thead><tr><th>Time</th><th>Type</th><th>Reason</th><th style="text-align:end;">Amount</th></tr></thead>
+                <tbody>
+                    <?php foreach ($shiftMovements as $mv): ?>
+                    <tr>
+                        <td class="mono" style="color:var(--muted);font-size:0.78rem;"><?= date('H:i', strtotime($mv['created_at'])) ?></td>
+                        <td><span class="status-badge <?= $mv['direction'] === 'in' ? 'status-badge--success' : 'status-badge--danger' ?>"><?= $mv['direction'] === 'in' ? 'Cash In' : 'Cash Out' ?></span></td>
+                        <td><?= e($mv['reason']) ?></td>
+                        <td class="cell-num" style="font-weight:700;color:<?= $mv['direction'] === 'in' ? 'var(--success)' : 'var(--danger)' ?>;"><?= ($mv['direction'] === 'in' ? '+' : '−') . format_money($mv['amount']) ?></td>
+                    </tr>
+                    <?php endforeach; ?>
+                </tbody>
+            </table>
+        </div>
+        <?php endif; ?>
     </div>
 </section>
 

@@ -4,17 +4,20 @@ require_once __DIR__ . '/../../config/database.php';
 require_once __DIR__ . '/../../includes/helpers.php';
 
 use App\Core\Auth;
+use App\Core\TenantScope;
 
 Auth::requirePermission($pdo, 'quotations.manage');
+$tenantId = TenantScope::id($pdo);
 
-// Auto-mark expired open quotations
-$pdo->exec("UPDATE quotations SET status = 'expired' WHERE status IN ('draft','sent') AND valid_until < CURDATE()");
+// Auto-mark expired open quotations (tenant-scoped)
+$pdo->prepare("UPDATE quotations SET status = 'expired' WHERE tenant_id = ? AND status IN ('draft','pending','sent') AND valid_until < CURDATE()")
+    ->execute([$tenantId]);
 
 $status = $_GET['status'] ?? '';
-$where  = '1=1';
-$params = [];
-if (in_array($status, ['draft', 'sent', 'accepted', 'converted', 'expired'], true)) {
-    $where = 'q.status = ?';
+$where  = 'q.tenant_id = ?';
+$params = [$tenantId];
+if (in_array($status, ['draft', 'pending', 'sent', 'accepted', 'rejected', 'converted', 'expired'], true)) {
+    $where .= ' AND q.status = ?';
     $params[] = $status;
 }
 
@@ -43,6 +46,7 @@ include __DIR__ . '/../../includes/navbar.php';
         <p class="page-head__sub">Prepare formal hardware price quotes for contractors and convert them into POS sales in one click</p>
     </div>
     <div class="page-head__actions">
+        <a href="boq.php" class="btn btn-outline-secondary">BOQ Manager</a>
         <a href="create.php" class="btn btn-primary">+ New Quotation</a>
     </div>
 </div>
@@ -71,7 +75,7 @@ include __DIR__ . '/../../includes/navbar.php';
             <input type="search" class="form-control" placeholder="Search quote #, customer, or phone…" data-table-search="quotesTable" data-count-target="quotesCount">
         </div>
         <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;">
-            <?php foreach (['' => 'All', 'sent' => 'Sent', 'accepted' => 'Accepted', 'converted' => 'Converted', 'expired' => 'Expired'] as $k => $lbl): ?>
+            <?php foreach (['' => 'All', 'draft' => 'Draft', 'pending' => 'Pending', 'sent' => 'Sent', 'accepted' => 'Accepted', 'rejected' => 'Rejected', 'converted' => 'Converted', 'expired' => 'Expired'] as $k => $lbl): ?>
             <a href="index.php<?= $k ? '?status=' . $k : '' ?>" class="btn btn-sm <?= $status === $k ? 'btn-dark' : 'btn-outline-secondary' ?>"><?= $lbl ?></a>
             <?php endforeach; ?>
             <span class="toolbar-meta" id="quotesCount"><?= count($quotes) ?> of <?= count($quotes) ?></span>

@@ -49,6 +49,13 @@ class Security
             return;
         }
 
+        // Stateless Bearer-authenticated REST API v1 requests bypass cookie CSRF
+        $uri = (string)($_SERVER['REQUEST_URI'] ?? '');
+        $authHeader = (string)($_SERVER['HTTP_AUTHORIZATION'] ?? $_SERVER['REDIRECT_HTTP_AUTHORIZATION'] ?? '');
+        if (str_contains($uri, '/api/v1/') && stripos($authHeader, 'Bearer ') === 0) {
+            return;
+        }
+
         $token = $_POST['_csrf']
             ?? $_SERVER['HTTP_X_CSRF_TOKEN']
             ?? null;

@@ -6,6 +6,7 @@ require_once __DIR__ . '/../../includes/helpers.php';
 use App\Core\Auth;
 use App\Core\Flash;
 use App\Core\TenantScope;
+use App\Core\Upload;
 use App\Services\AuditService;
 
 Auth::requirePermission($pdo, 'products.manage');
@@ -26,6 +27,10 @@ $categories = $cStmt->fetchAll();
 $scStmt = $pdo->prepare("SELECT id, category_id, name FROM subcategories WHERE is_active = 1 AND tenant_id = ? ORDER BY name");
 $scStmt->execute([$tenantId]);
 $subcategories = $scStmt->fetchAll();
+
+$brStmt = $pdo->prepare("SELECT id, name FROM brands WHERE is_active = 1 AND tenant_id = ? ORDER BY name");
+$brStmt->execute([$tenantId]);
+$brands = $brStmt->fetchAll();
 
 $sStmt = $pdo->prepare("SELECT id, name FROM suppliers WHERE is_active = 1 AND tenant_id = ? ORDER BY name");
 $sStmt->execute([$tenantId]);
@@ -129,28 +134,45 @@ if (is_post()) {
     $barcode           = trim($_POST['barcode'] ?? '');
     $category_id       = (int)($_POST['category_id'] ?? 0) ?: null;
     $subcategory_id    = (int)($_POST['subcategory_id'] ?? 0) ?: null;
+    $brand_id          = (int)($_POST['brand_id'] ?? 0) ?: null;
     $supplier_id       = (int)($_POST['supplier_id'] ?? 0) ?: null;
     $unit_id           = (int)($_POST['unit_id'] ?? 0) ?: null;
     $cost_price        = (float)($_POST['cost_price'] ?? 0);
     $selling_price     = (float)($_POST['selling_price'] ?? 0);
     $wholesale_price   = max(0.0, (float)($_POST['wholesale_price'] ?? 0));
+    $contractor_price  = max(0.0, (float)($_POST['contractor_price'] ?? 0));
+    $min_selling_price = max(0.0, (float)($_POST['min_selling_price'] ?? 0));
     $wholesale_min_qty = max(1.0, (float)($_POST['wholesale_min_qty'] ?? 10));
     $stock_qty         = (float)($_POST['stock_qty'] ?? 0);
     $reorder_level     = (float)($_POST['reorder_level'] ?? 5);
+    $max_stock_level   = max(0.0, (float)($_POST['max_stock_level'] ?? 0));
+    $dimensions        = trim($_POST['dimensions'] ?? '');
+    $specifications    = trim($_POST['specifications'] ?? '');
     $description       = trim($_POST['description'] ?? '');
 
     if ($name === '') $errors[] = 'Product name is required.';
     if ($selling_price <= 0) $errors[] = 'Selling price must be greater than 0.';
+    if ($min_selling_price > $selling_price) $errors[] = 'Minimum selling price cannot exceed retail selling price.';
 
     if ($sku !== '') {
-        $chk = $pdo->prepare("SELECT id FROM products WHERE sku = ? AND id != ?");
-        $chk->execute([$sku, $id]);
+        $chk = $pdo->prepare("SELECT id FROM products WHERE sku = ? AND tenant_id = ? AND id != ?");
+        $chk->execute([$sku, $tenantId, $id]);
         if ($chk->fetch()) $errors[] = 'SKU "' . $sku . '" is already in use.';
     }
     if ($barcode !== '') {
-        $chk = $pdo->prepare("SELECT id FROM products WHERE barcode = ? AND id != ?");
-        $chk->execute([$barcode, $id]);
+        $chk = $pdo->prepare("SELECT id FROM products WHERE barcode = ? AND tenant_id = ? AND id != ?");
+        $chk->execute([$barcode, $tenantId, $id]);
         if ($chk->fetch()) $errors[] = 'Barcode "' . $barcode . '" is already in use.';
+    }
+
+    $imagePath = $row['image_path'] ?? null;
+    if (empty($errors)) {
+        try {
+            $newImg = Upload::saveProductImage($_FILES['product_image'] ?? null);
+            if ($newImg !== null) $imagePath = $newImg;
+        } catch (RuntimeException $e) {
+            $errors[] = $e->getMessage();
+        }
     }
 
     if (empty($errors)) {
@@ -170,27 +192,38 @@ if (is_post()) {
         $pdo->prepare("
             UPDATE products
             SET name=:name, sku=:sku, barcode=:barcode, category_id=:category_id,
-                subcategory_id=:subcategory_id, supplier_id=:supplier_id, unit_id=:unit_id,
+                subcategory_id=:subcategory_id, brand_id=:brand_id, supplier_id=:supplier_id, unit_id=:unit_id,
                 cost_price=:cost_price, selling_price=:selling_price, wholesale_price=:wholesale_price,
+                contractor_price=:contractor_price, min_selling_price=:min_selling_price,
                 wholesale_min_qty=:wholesale_min_qty, stock_qty=:stock_qty,
-                reorder_level=:reorder_level, description=:description
-            WHERE id=:id
+                reorder_level=:reorder_level, max_stock_level=:max_stock_level,
+                dimensions=:dimensions, specifications=:specifications, image_path=:image_path,
+                description=:description
+            WHERE id=:id AND tenant_id=:tenant_id
         ")->execute([
             ':name'              => $name,
             ':sku'               => $sku ?: null,
             ':barcode'           => $barcode ?: null,
             ':category_id'       => $category_id,
             ':subcategory_id'    => $subcategory_id,
+            ':brand_id'          => $brand_id,
             ':supplier_id'       => $supplier_id,
             ':unit_id'           => $unit_id,
             ':cost_price'        => $cost_price,
             ':selling_price'     => $selling_price,
             ':wholesale_price'   => $wholesale_price,
+            ':contractor_price'  => $contractor_price,
+            ':min_selling_price' => $min_selling_price,
             ':wholesale_min_qty' => $wholesale_min_qty,
             ':stock_qty'         => $stock_qty,
             ':reorder_level'     => max(0, $reorder_level),
+            ':max_stock_level'   => $max_stock_level,
+            ':dimensions'        => $dimensions ?: null,
+            ':specifications'    => $specifications ?: null,
+            ':image_path'        => $imagePath,
             ':description'       => $description ?: null,
             ':id'                => $id,
+            ':tenant_id'         => $tenantId,
         ]);
         Flash::set('success', 'Product updated successfully.');
         redirect('index.php');
@@ -250,7 +283,7 @@ include __DIR__ . '/../../includes/navbar.php';
 <div class="card form-card" style="margin-block-end:20px;">
     <div class="card-header"><h2 class="card-header__title">Product Details</h2></div>
     <div class="card-body">
-        <form method="post" class="form-grid">
+        <form method="post" enctype="multipart/form-data" class="form-grid">
             <div class="span-2">
                 <label class="form-label" for="prodName">Product Name <span style="color:var(--danger)">*</span></label>
                 <input id="prodName" type="text" name="name" class="form-control" value="<?= e($row['name'] ?? '') ?>" required>
@@ -291,6 +324,16 @@ include __DIR__ . '/../../includes/navbar.php';
                             <?= ((int)($row['subcategory_id'] ?? 0) === (int)$sub['id']) ? 'selected' : '' ?>>
                         <?= e($sub['name']) ?>
                     </option>
+                    <?php endforeach; ?>
+                </select>
+            </div>
+
+            <div>
+                <label class="form-label" for="prodBrand">Brand / Manufacturer</label>
+                <select id="prodBrand" name="brand_id" class="form-select">
+                    <option value="">— None —</option>
+                    <?php foreach ($brands as $br): ?>
+                    <option value="<?= (int)$br['id'] ?>" <?= ((int)($row['brand_id'] ?? 0) === (int)$br['id']) ? 'selected' : '' ?>><?= e($br['name']) ?></option>
                     <?php endforeach; ?>
                 </select>
             </div>
@@ -341,6 +384,16 @@ include __DIR__ . '/../../includes/navbar.php';
             </div>
 
             <div>
+                <label class="form-label" for="prodContractor">Contractor Price (<?= CURRENCY ?>)</label>
+                <input id="prodContractor" type="number" name="contractor_price" class="form-control mono" value="<?= e($row['contractor_price'] ?? '0.00') ?>" min="0" step="0.01">
+            </div>
+
+            <div>
+                <label class="form-label" for="prodMinPrice">Minimum Selling Price (<?= CURRENCY ?>)</label>
+                <input id="prodMinPrice" type="number" name="min_selling_price" class="form-control mono" value="<?= e($row['min_selling_price'] ?? '0.00') ?>" min="0" step="0.01">
+            </div>
+
+            <div>
                 <label class="form-label" for="prodStock">Current Stock (<?= e($baseUnitShort) ?>)</label>
                 <input id="prodStock" type="number" name="stock_qty" class="form-control mono" value="<?= e($row['stock_qty'] ?? '0') ?>" min="0" step="0.01">
             </div>
@@ -350,8 +403,31 @@ include __DIR__ . '/../../includes/navbar.php';
                 <input id="prodReorder" type="number" name="reorder_level" class="form-control mono" value="<?= e($row['reorder_level'] ?? '5') ?>" min="0" step="0.01">
             </div>
 
+            <div>
+                <label class="form-label" for="prodMaxStock">Maximum Stock Level</label>
+                <input id="prodMaxStock" type="number" name="max_stock_level" class="form-control mono" value="<?= e($row['max_stock_level'] ?? '0') ?>" min="0" step="0.01">
+            </div>
+
+            <div>
+                <label class="form-label" for="prodDims">Dimensions / Size</label>
+                <input id="prodDims" type="text" name="dimensions" class="form-control" value="<?= e($row['dimensions'] ?? '') ?>" placeholder="e.g. 2 inch x 6m">
+            </div>
+
+            <div>
+                <label class="form-label" for="prodImg">Product Image</label>
+                <input id="prodImg" type="file" name="product_image" class="form-control" accept="image/jpeg,image/png,image/webp">
+                <?php if (!empty($row['image_path'])): ?>
+                <div style="margin-top:6px;"><img src="<?= BASE_URL . '/' . e($row['image_path']) ?>" alt="" style="height:44px;border-radius:6px;border:1px solid var(--border);"></div>
+                <?php endif; ?>
+            </div>
+
+            <div>
+                <label class="form-label" for="prodSpecs">Technical Specifications</label>
+                <input id="prodSpecs" type="text" name="specifications" class="form-control" value="<?= e($row['specifications'] ?? '') ?>">
+            </div>
+
             <div class="span-2">
-                <label class="form-label" for="prodDesc">Description / Specifications</label>
+                <label class="form-label" for="prodDesc">Description</label>
                 <textarea id="prodDesc" name="description" rows="2" class="form-control"><?= e($row['description'] ?? '') ?></textarea>
             </div>
 
@@ -462,7 +538,7 @@ include __DIR__ . '/../../includes/navbar.php';
         </div>
         <?php endif; ?>
 
-        <form method="post" class="form-grid">
+        <form method="post" enctype="multipart/form-data" class="form-grid">
             <input type="hidden" name="form_action" value="add_bulk">
             <div>
                 <label class="form-label" for="bkMin">Minimum Qty *</label>
@@ -514,7 +590,7 @@ include __DIR__ . '/../../includes/navbar.php';
         </div>
         <?php endif; ?>
 
-        <form method="post" class="form-grid">
+        <form method="post" enctype="multipart/form-data" class="form-grid">
             <input type="hidden" name="form_action" value="add_variant">
             <div class="span-2">
                 <label class="form-label" for="varName">Variant Name * (Size, Color, Finish, Grade)</label>

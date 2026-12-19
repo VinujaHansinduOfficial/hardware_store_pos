@@ -7,6 +7,7 @@ use App\Core\Auth;
 use App\Core\ErrorHandler;
 use App\Core\Flash;
 use App\Core\TenantScope;
+use App\Services\CustomerPaymentService;
 
 Auth::requirePermission($pdo, 'customers.manage');
 $tenantId = TenantScope::id($pdo);
@@ -18,35 +19,20 @@ if (is_post()) {
     $amount = (float)($_POST['amount'] ?? 0);
     $method = trim($_POST['payment_method'] ?? 'Cash');
     $notes  = trim($_POST['notes'] ?? '');
+    $allocs = [];
+    if (!empty($_POST['alloc_sale_id'])) {
+        $allocs[(int)$_POST['alloc_sale_id']] = $amount;
+    }
 
-    if ($cid <= 0 || $amount <= 0) {
-        Flash::set('danger', 'Select a customer and enter a payment amount greater than 0.');
-    } else {
-        $pdo->beginTransaction();
-        try {
-            TenantScope::assertOwns($pdo, 'customers', $cid, $tenantId);
-            $pdo->prepare("
-                INSERT INTO customer_payments (tenant_id, customer_id, amount, payment_method, payment_date, notes)
-                VALUES (?, ?, ?, ?, NOW(), ?)
-            ")->execute([$tenantId, $cid, $amount, $method, $notes ?: null]);
-
-            $pdo->prepare("
-                UPDATE customers
-                SET outstanding_balance = GREATEST(0, outstanding_balance - ?)
-                WHERE id = ? AND tenant_id = ?
-            ")->execute([$amount, $cid, $tenantId]);
-
-            $pdo->commit();
-            Flash::set('success', 'Customer payment of ' . format_money($amount) . ' recorded.');
-            redirect('payments.php?customer_id=' . $cid);
-        } catch (RuntimeException $e) {
-            if ($pdo->inTransaction()) $pdo->rollBack();
-            Flash::set('danger', $e->getMessage());
-        } catch (Throwable $e) {
-            if ($pdo->inTransaction()) $pdo->rollBack();
-            ErrorHandler::log('CUST_PAY_ERR', $e->getMessage());
-            Flash::set('danger', 'Unable to record payment. Please try again.');
-        }
+    try {
+        $res = CustomerPaymentService::recordPayment($pdo, $cid, $amount, $method, $notes, $allocs, Auth::id(), $tenantId);
+        Flash::set('success', 'Customer payment of ' . format_money($amount) . ' recorded' . ($res['allocated_count'] > 0 ? " and allocated across {$res['allocated_count']} invoice(s)." : '.'));
+        redirect('payments.php?customer_id=' . $cid);
+    } catch (RuntimeException $e) {
+        Flash::set('danger', $e->getMessage());
+    } catch (Throwable $e) {
+        ErrorHandler::log('CUST_PAY_ERR', $e->getMessage());
+        Flash::set('danger', 'Unable to record payment. Please try again.');
     }
 }
 
@@ -64,6 +50,18 @@ $pSt = $pdo->prepare("
 ");
 $pSt->execute([$tenantId]);
 $payments = $pSt->fetchAll();
+
+$openInvoices = [];
+if ($selectedCustId > 0) {
+    $oiSt = $pdo->prepare("
+        SELECT id, invoice_number, sale_date, net_amount, balance_due
+        FROM sales
+        WHERE tenant_id = ? AND customer_id = ? AND status = 'outstanding' AND balance_due > 0
+        ORDER BY sale_date ASC, id ASC
+    ");
+    $oiSt->execute([$tenantId, $selectedCustId]);
+    $openInvoices = $oiSt->fetchAll();
+}
 
 $pageTitle = page_title('Customer Payments');
 include __DIR__ . '/../../includes/header.php';
@@ -88,7 +86,7 @@ include __DIR__ . '/../../includes/navbar.php';
             <form method="post">
                 <div class="mb-3">
                     <label class="form-label" for="cpCust">Customer *</label>
-                    <select id="cpCust" name="customer_id" class="form-select" required>
+                    <select id="cpCust" name="customer_id" class="form-select" required onchange="if(this.value) window.location='payments.php?customer_id='+this.value;">
                         <option value="">— Select Customer —</option>
                         <?php foreach ($customers as $c): ?>
                         <option value="<?= (int)$c['id'] ?>" <?= $selectedCustId === (int)$c['id'] ? 'selected' : '' ?>>
@@ -97,6 +95,19 @@ include __DIR__ . '/../../includes/navbar.php';
                         <?php endforeach; ?>
                     </select>
                 </div>
+                <?php if (!empty($openInvoices)): ?>
+                <div class="mb-3">
+                    <label class="form-label" for="cpAlloc">Allocate to Invoice</label>
+                    <select id="cpAlloc" name="alloc_sale_id" class="form-select">
+                        <option value="0">Auto-Allocate FIFO (Oldest Invoices First)</option>
+                        <?php foreach ($openInvoices as $oi): ?>
+                        <option value="<?= (int)$oi['id'] ?>">
+                            <?= e($oi['invoice_number'] ?: ('#' . str_pad((string)$oi['id'], 5, '0', STR_PAD_LEFT))) ?> — Due: <?= format_money($oi['balance_due']) ?> (<?= date('d M', strtotime($oi['sale_date'])) ?>)
+                        </option>
+                        <?php endforeach; ?>
+                    </select>
+                </div>
+                <?php endif; ?>
                 <div class="mb-3">
                     <label class="form-label" for="cpAmt">Amount Received (<?= CURRENCY ?>) *</label>
                     <input id="cpAmt" type="number" name="amount" class="form-control mono" min="0.01" step="0.01" required>

@@ -5,45 +5,86 @@ require_once __DIR__ . '/../../includes/helpers.php';
 
 use App\Core\Auth;
 use App\Core\Flash;
+use App\Core\TenantScope;
+use App\Core\Upload;
 use App\Services\InventoryService;
+use App\Services\SubscriptionService;
 
 Auth::requirePermission($pdo, 'products.manage');
+$tenantId = TenantScope::id($pdo);
 
-$categories    = $pdo->query("SELECT id, name FROM categories WHERE is_active = 1 ORDER BY name")->fetchAll();
-$subcategories = $pdo->query("SELECT id, category_id, name FROM subcategories WHERE is_active = 1 ORDER BY name")->fetchAll();
-$suppliers     = $pdo->query("SELECT id, name FROM suppliers WHERE is_active = 1 ORDER BY name")->fetchAll();
-$units         = $pdo->query("SELECT id, name, short_name FROM units WHERE is_active = 1 ORDER BY name")->fetchAll();
+$cSt = $pdo->prepare("SELECT id, name FROM categories WHERE is_active = 1 AND tenant_id = ? ORDER BY name");
+$cSt->execute([$tenantId]);
+$categories = $cSt->fetchAll();
+
+$scSt = $pdo->prepare("SELECT id, category_id, name FROM subcategories WHERE is_active = 1 AND tenant_id = ? ORDER BY name");
+$scSt->execute([$tenantId]);
+$subcategories = $scSt->fetchAll();
+
+$brSt = $pdo->prepare("SELECT id, name FROM brands WHERE is_active = 1 AND tenant_id = ? ORDER BY name");
+$brSt->execute([$tenantId]);
+$brands = $brSt->fetchAll();
+
+$supSt = $pdo->prepare("SELECT id, name FROM suppliers WHERE is_active = 1 AND tenant_id = ? ORDER BY name");
+$supSt->execute([$tenantId]);
+$suppliers = $supSt->fetchAll();
+
+$units = $pdo->query("SELECT id, name, short_name FROM units WHERE is_active = 1 ORDER BY name")->fetchAll();
 
 $errors = [];
 
 if (is_post()) {
-    $name           = trim($_POST['name'] ?? '');
-    $sku            = trim($_POST['sku'] ?? '');
-    $barcode        = trim($_POST['barcode'] ?? '');
-    $category_id    = (int)($_POST['category_id'] ?? 0) ?: null;
-    $subcategory_id = (int)($_POST['subcategory_id'] ?? 0) ?: null;
-    $supplier_id    = (int)($_POST['supplier_id'] ?? 0) ?: null;
-    $unit_id        = (int)($_POST['unit_id'] ?? 0) ?: null;
+    $name              = trim($_POST['name'] ?? '');
+    $sku               = trim($_POST['sku'] ?? '');
+    $barcode           = trim($_POST['barcode'] ?? '');
+    $category_id       = (int)($_POST['category_id'] ?? 0) ?: null;
+    $subcategory_id    = (int)($_POST['subcategory_id'] ?? 0) ?: null;
+    $brand_id          = (int)($_POST['brand_id'] ?? 0) ?: null;
+    $supplier_id       = (int)($_POST['supplier_id'] ?? 0) ?: null;
+    $unit_id           = (int)($_POST['unit_id'] ?? 0) ?: null;
     $cost_price        = (float)($_POST['cost_price'] ?? 0);
     $selling_price     = (float)($_POST['selling_price'] ?? 0);
     $wholesale_price   = max(0.0, (float)($_POST['wholesale_price'] ?? 0));
+    $contractor_price  = max(0.0, (float)($_POST['contractor_price'] ?? 0));
+    $min_selling_price = max(0.0, (float)($_POST['min_selling_price'] ?? 0));
     $wholesale_min_qty = max(1.0, (float)($_POST['wholesale_min_qty'] ?? 10));
     $stock_qty         = (float)($_POST['stock_qty'] ?? 0);
-    $reorder_level  = (float)($_POST['reorder_level'] ?? 5);
-    $description    = trim($_POST['description'] ?? '');
+    $reorder_level     = (float)($_POST['reorder_level'] ?? 5);
+    $max_stock_level   = max(0.0, (float)($_POST['max_stock_level'] ?? 0));
+    $dimensions        = trim($_POST['dimensions'] ?? '');
+    $specifications    = trim($_POST['specifications'] ?? '');
+    $description       = trim($_POST['description'] ?? '');
 
     if ($name === '') $errors[] = 'Product name is required.';
     if ($selling_price <= 0) $errors[] = 'Selling price must be greater than 0.';
+    if ($min_selling_price > $selling_price) $errors[] = 'Minimum selling price cannot exceed retail selling price.';
 
     if ($sku !== '') {
-        $chk = $pdo->prepare("SELECT id FROM products WHERE sku = ?");
-        $chk->execute([$sku]);
+        $chk = $pdo->prepare("SELECT id FROM products WHERE sku = ? AND tenant_id = ?");
+        $chk->execute([$sku, $tenantId]);
         if ($chk->fetch()) $errors[] = 'SKU "' . $sku . '" is already in use.';
     }
     if ($barcode !== '') {
-        $chk = $pdo->prepare("SELECT id FROM products WHERE barcode = ?");
-        $chk->execute([$barcode]);
+        $chk = $pdo->prepare("SELECT id FROM products WHERE barcode = ? AND tenant_id = ?");
+        $chk->execute([$barcode, $tenantId]);
         if ($chk->fetch()) $errors[] = 'Barcode "' . $barcode . '" is already assigned to another product.';
+    }
+
+    if (empty($errors)) {
+        try {
+            SubscriptionService::assertWithinQuota($pdo, $tenantId, 'products');
+        } catch (RuntimeException $e) {
+            $errors[] = $e->getMessage();
+        }
+    }
+
+    $imagePath = null;
+    if (empty($errors)) {
+        try {
+            $imagePath = Upload::saveProductImage($_FILES['product_image'] ?? null);
+        } catch (RuntimeException $e) {
+            $errors[] = $e->getMessage();
+        }
     }
 
     if (empty($errors)) {
@@ -51,25 +92,35 @@ if (is_post()) {
         try {
             $stmt = $pdo->prepare("
                 INSERT INTO products
-                    (name, sku, barcode, category_id, subcategory_id, supplier_id, unit_id,
-                     cost_price, selling_price, wholesale_price, wholesale_min_qty, stock_qty, reorder_level, description, is_active)
+                    (tenant_id, name, sku, barcode, category_id, subcategory_id, brand_id, supplier_id, unit_id,
+                     cost_price, selling_price, wholesale_price, contractor_price, min_selling_price, wholesale_min_qty,
+                     stock_qty, reorder_level, max_stock_level, dimensions, specifications, image_path, description, is_active)
                 VALUES
-                    (:name, :sku, :barcode, :category_id, :subcategory_id, :supplier_id, :unit_id,
-                     :cost_price, :selling_price, :wholesale_price, :wholesale_min_qty, 0, :reorder_level, :description, 1)
+                    (:tenant_id, :name, :sku, :barcode, :category_id, :subcategory_id, :brand_id, :supplier_id, :unit_id,
+                     :cost_price, :selling_price, :wholesale_price, :contractor_price, :min_selling_price, :wholesale_min_qty,
+                     0, :reorder_level, :max_stock_level, :dimensions, :specifications, :image_path, :description, 1)
             ");
             $stmt->execute([
+                ':tenant_id'         => $tenantId,
                 ':name'              => $name,
                 ':sku'               => $sku ?: null,
                 ':barcode'           => $barcode ?: null,
                 ':category_id'       => $category_id,
                 ':subcategory_id'    => $subcategory_id,
+                ':brand_id'          => $brand_id,
                 ':supplier_id'       => $supplier_id,
                 ':unit_id'           => $unit_id,
                 ':cost_price'        => $cost_price,
                 ':selling_price'     => $selling_price,
                 ':wholesale_price'   => $wholesale_price,
+                ':contractor_price'  => $contractor_price,
+                ':min_selling_price' => $min_selling_price,
                 ':wholesale_min_qty' => $wholesale_min_qty,
                 ':reorder_level'     => max(0, $reorder_level),
+                ':max_stock_level'   => $max_stock_level,
+                ':dimensions'        => $dimensions ?: null,
+                ':specifications'    => $specifications ?: null,
+                ':image_path'        => $imagePath,
                 ':description'       => $description ?: null,
             ]);
             $newId = (int)$pdo->lastInsertId();
@@ -83,7 +134,10 @@ if (is_post()) {
                     'opening',
                     $newId,
                     'Opening stock on product creation',
-                    Auth::id()
+                    Auth::id(),
+                    null,
+                    null,
+                    $tenantId
                 );
             }
 
@@ -121,7 +175,7 @@ include __DIR__ . '/../../includes/navbar.php';
 
 <div class="card form-card">
     <div class="card-body">
-        <form method="post" class="form-grid">
+        <form method="post" enctype="multipart/form-data" class="form-grid">
             <div class="span-2">
                 <label class="form-label" for="prodName">Product Name <span style="color:var(--danger)">*</span></label>
                 <input id="prodName" type="text" name="name" class="form-control"
@@ -165,6 +219,16 @@ include __DIR__ . '/../../includes/navbar.php';
                             <?= (old('subcategory_id') == $sub['id']) ? 'selected' : '' ?>>
                         <?= e($sub['name']) ?>
                     </option>
+                    <?php endforeach; ?>
+                </select>
+            </div>
+
+            <div>
+                <label class="form-label" for="prodBrand">Brand / Manufacturer</label>
+                <select id="prodBrand" name="brand_id" class="form-select">
+                    <option value="">— None —</option>
+                    <?php foreach ($brands as $br): ?>
+                    <option value="<?= (int)$br['id'] ?>" <?= (old('brand_id') == $br['id']) ? 'selected' : '' ?>><?= e($br['name']) ?></option>
                     <?php endforeach; ?>
                 </select>
             </div>
@@ -220,6 +284,20 @@ include __DIR__ . '/../../includes/navbar.php';
             </div>
 
             <div>
+                <label class="form-label" for="prodContractor">Contractor Price (<?= CURRENCY ?>)</label>
+                <input id="prodContractor" type="number" name="contractor_price" class="form-control mono"
+                       value="<?= e(old('contractor_price', '0.00')) ?>" min="0" step="0.01">
+                <small class="form-hint">Dedicated trade price for registered contractors.</small>
+            </div>
+
+            <div>
+                <label class="form-label" for="prodMinPrice">Minimum Selling Price (<?= CURRENCY ?>)</label>
+                <input id="prodMinPrice" type="number" name="min_selling_price" class="form-control mono"
+                       value="<?= e(old('min_selling_price', '0.00')) ?>" min="0" step="0.01">
+                <small class="form-hint">Cashiers cannot sell below this floor without Manager PIN.</small>
+            </div>
+
+            <div>
                 <label class="form-label" for="prodStock">Opening Stock Qty</label>
                 <input id="prodStock" type="number" name="stock_qty" class="form-control mono"
                        value="<?= e(old('stock_qty', '0')) ?>" min="0" step="0.01">
@@ -231,9 +309,32 @@ include __DIR__ . '/../../includes/navbar.php';
                        value="<?= e(old('reorder_level', '5')) ?>" min="0" step="0.01">
             </div>
 
+            <div>
+                <label class="form-label" for="prodMaxStock">Maximum Stock Level</label>
+                <input id="prodMaxStock" type="number" name="max_stock_level" class="form-control mono"
+                       value="<?= e(old('max_stock_level', '0')) ?>" min="0" step="0.01">
+            </div>
+
+            <div>
+                <label class="form-label" for="prodDims">Dimensions / Size</label>
+                <input id="prodDims" type="text" name="dimensions" class="form-control"
+                       value="<?= e(old('dimensions')) ?>" placeholder="e.g. 2 inch x 6m, 50 kg bag">
+            </div>
+
+            <div>
+                <label class="form-label" for="prodImg">Product Image (JPG/PNG/WebP, max 2 MB)</label>
+                <input id="prodImg" type="file" name="product_image" class="form-control" accept="image/jpeg,image/png,image/webp">
+            </div>
+
+            <div>
+                <label class="form-label" for="prodSpecs">Technical Specifications</label>
+                <input id="prodSpecs" type="text" name="specifications" class="form-control"
+                       value="<?= e(old('specifications')) ?>" placeholder="e.g. SLS 147, Grade 500B, 220V 750W">
+            </div>
+
             <div class="span-2">
-                <label class="form-label" for="prodDesc">Description / Specifications</label>
-                <textarea id="prodDesc" name="description" rows="2" class="form-control" placeholder="Dimensions, grade, brand, shelf bin…"><?= e(old('description')) ?></textarea>
+                <label class="form-label" for="prodDesc">Description</label>
+                <textarea id="prodDesc" name="description" rows="2" class="form-control" placeholder="Notes, shelf bin, handling instructions…"><?= e(old('description')) ?></textarea>
             </div>
 
             <div class="span-2 form-actions">

@@ -37,7 +37,9 @@ include __DIR__ . '/../../includes/navbar.php';
         <p class="page-head__sub">Create supplier purchase orders and receive stock via Goods Received Notes</p>
     </div>
     <div class="page-head__actions">
+        <a href="requisitions.php" class="btn btn-outline-secondary">Requisitions &amp; Approvals</a>
         <a href="price_comparison.php" class="btn btn-outline-secondary">Price Compare &amp; Reorder</a>
+        <a href="returns.php" class="btn btn-outline-secondary">Purchase Returns</a>
         <a href="grn.php" class="btn btn-outline-secondary">Receive Goods (GRN)</a>
         <a href="<?= BASE_URL ?>/modules/suppliers/payments.php" class="btn btn-outline-secondary">Supplier Payments</a>
         <a href="purchase_order.php" class="btn btn-primary">+ New Purchase Order</a>

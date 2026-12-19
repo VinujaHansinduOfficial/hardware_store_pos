@@ -282,4 +282,111 @@ class PurchaseService
             throw $e;
         }
     }
+
+    /**
+     * Returns defective/excess received goods back to the supplier, deducts inventory,
+     * records purchase_returns, and credits down the supplier's outstanding balance.
+     */
+    public static function processPurchaseReturn(
+        PDO $pdo,
+        int $purchaseId,
+        int $productId,
+        float $qty,
+        string $reason,
+        ?int $userId = null,
+        ?int $tenantId = null
+    ): float {
+        if ($qty <= 0) {
+            throw new RuntimeException('Return quantity must be greater than zero.');
+        }
+
+        $tid = $tenantId ?? TenantScope::id($pdo);
+
+        $startedTx = !$pdo->inTransaction();
+        if ($startedTx) {
+            $pdo->beginTransaction();
+        }
+        try {
+            $poStmt = $pdo->prepare("SELECT * FROM purchases WHERE id = ? AND tenant_id = ? FOR UPDATE");
+            $poStmt->execute([$purchaseId, $tid]);
+            $po = $poStmt->fetch();
+            if (!$po) {
+                throw new RuntimeException("Purchase Order #{$purchaseId} not found.");
+            }
+
+            $piStmt = $pdo->prepare("SELECT * FROM purchase_items WHERE purchase_id = ? AND product_id = ? LIMIT 1");
+            $piStmt->execute([$purchaseId, $productId]);
+            $pi = $piStmt->fetch();
+            if (!$pi) {
+                throw new RuntimeException("Product #{$productId} was not part of Purchase Order {$po['po_number']}.");
+            }
+
+            $retStmt = $pdo->prepare("SELECT COALESCE(SUM(qty), 0) FROM purchase_returns WHERE tenant_id = ? AND purchase_id = ? AND product_id = ?");
+            $retStmt->execute([$tid, $purchaseId, $productId]);
+            $alreadyReturned = (float)$retStmt->fetchColumn();
+            $maxReturnable = max(0.0, (float)$pi['received_qty'] - $alreadyReturned);
+
+            if ($qty > $maxReturnable + 0.0001) {
+                throw new RuntimeException("Return qty exceeds received returnable qty ({$maxReturnable}).");
+            }
+
+            $unitCostCents = Money::toCents((float)$pi['unit_cost']);
+            $refundCents   = Money::mulQty($unitCostCents, $qty);
+            $refundDec     = Money::formatDecimal($refundCents);
+
+            $pdo->prepare("
+                INSERT INTO purchase_returns
+                    (tenant_id, purchase_id, supplier_id, product_id, qty, unit_cost, refund_amount, reason, user_id, return_date)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, NOW())
+            ")->execute([
+                $tid,
+                $purchaseId,
+                (int)$po['supplier_id'],
+                $productId,
+                $qty,
+                Money::formatDecimal($unitCostCents),
+                $refundDec,
+                trim($reason) ?: 'Returned to supplier',
+                $userId,
+            ]);
+            $prId = (int)$pdo->lastInsertId();
+
+            InventoryService::recordMovement(
+                $pdo,
+                $productId,
+                'stock_out',
+                $qty,
+                'purchase_return',
+                $prId,
+                "Purchase Return on {$po['po_number']}" . ($reason ? " ({$reason})" : ''),
+                $userId,
+                null,
+                null,
+                $tid
+            );
+
+            $pdo->prepare("UPDATE purchases SET outstanding_amount = GREATEST(0, outstanding_amount - ?) WHERE id = ? AND tenant_id = ?")
+                ->execute([$refundDec, $purchaseId, $tid]);
+            $pdo->prepare("UPDATE suppliers SET outstanding_balance = GREATEST(0, outstanding_balance - ?) WHERE id = ? AND tenant_id = ?")
+                ->execute([$refundDec, (int)$po['supplier_id'], $tid]);
+
+            AuditService::log($pdo, 'purchase.return', 'purchase_return', $prId, [
+                'purchase_id'   => $purchaseId,
+                'product_id'    => $productId,
+                'qty'           => $qty,
+                'refund_amount' => Money::fromCents($refundCents),
+                'reason'        => $reason,
+            ], $userId, $tid);
+
+            if ($startedTx) {
+                $pdo->commit();
+            }
+            return Money::fromCents($refundCents);
+        } catch (\Throwable $e) {
+            if ($startedTx && $pdo->inTransaction()) {
+                $pdo->rollBack();
+            }
+            throw $e;
+        }
+    }
 }

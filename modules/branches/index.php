@@ -9,6 +9,7 @@ use App\Core\Flash;
 use App\Core\Security;
 use App\Core\TenantScope;
 use App\Services\AuditService;
+use App\Services\SubscriptionService;
 
 Auth::requirePermission($pdo, 'branches.manage');
 $tenantId = TenantScope::id($pdo);
@@ -44,6 +45,7 @@ if (is_post()) {
         Flash::set('danger', 'Branch code and name are required.');
     } else {
         try {
+            SubscriptionService::assertWithinQuota($pdo, $tenantId, 'branches');
             $pdo->beginTransaction();
             $pdo->prepare("INSERT INTO branches (tenant_id, code, name, phone, address, is_default, is_active) VALUES (?, ?, ?, ?, ?, 0, 1)")
                 ->execute([$tenantId, $code, $name, $phone ?: null, $address ?: null]);
@@ -53,6 +55,9 @@ if (is_post()) {
             $pdo->commit();
             AuditService::log($pdo, 'branch.create', 'branch', $newBid, ['code' => $code, 'name' => $name]);
             Flash::set('success', "Branch '{$name}' and its default warehouse created.");
+        } catch (RuntimeException $e) {
+            if ($pdo->inTransaction()) $pdo->rollBack();
+            Flash::set('danger', $e->getMessage());
         } catch (Throwable $e) {
             if ($pdo->inTransaction()) $pdo->rollBack();
             ErrorHandler::log('BRANCH_CREATE_ERR', $e->getMessage());
@@ -87,6 +92,7 @@ include __DIR__ . '/../../includes/navbar.php';
         <p class="page-head__sub">Manage retail locations, switch active POS branch, and compare branch sales</p>
     </div>
     <div class="page-head__actions">
+        <a href="pricing.php" class="btn btn-outline-secondary btn-sm">Branch Pricing</a>
         <a href="<?= BASE_URL ?>/modules/warehouses/index.php" class="btn btn-outline-secondary btn-sm">Warehouses</a>
         <a href="<?= BASE_URL ?>/modules/warehouses/transfers.php" class="btn btn-primary btn-sm">Stock Transfers</a>
     </div>

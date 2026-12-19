@@ -25,6 +25,17 @@ if (isset($_GET['download'])) {
 }
 
 if (is_post()) {
+    $act = (string)($_POST['form_action'] ?? 'create_backup');
+    if ($act === 'verify_backup') {
+        try {
+            $v = BackupService::verifyBackup($pdo, (string)($_POST['filename'] ?? ''));
+            Flash::set('success', "Verified '{$v['filename']}': SHA-256 valid, decrypted cleanly ({$v['table_creates']} tables, " . number_format($v['sql_bytes'] / 1024, 1) . ' KB SQL).');
+        } catch (Throwable $e) {
+            Flash::set('danger', $e->getMessage());
+        }
+        redirect('backups.php');
+    }
+
     $encrypt = isset($_POST['encrypt']);
     try {
         $res = BackupService::createBackup($pdo, $encrypt, Auth::user()['username'] ?? 'admin', 30);
@@ -59,6 +70,8 @@ include __DIR__ . '/../../includes/navbar.php';
             <div class="card-header"><h2 class="card-header__title">Run Manual Backup</h2></div>
             <div class="card-body">
                 <form method="post">
+                    <?= csrf_field() ?>
+                    <input type="hidden" name="form_action" value="create_backup">
                     <div class="mb-3" style="display:flex;align-items:center;gap:8px;">
                         <input id="bkEnc" type="checkbox" name="encrypt" value="1" checked style="width:18px;height:18px;accent-color:var(--primary);">
                         <label for="bkEnc" style="font-size:0.88rem;font-weight:600;margin:0;cursor:pointer;">Encrypt with AES-256-CBC (.sql.enc)</label>
@@ -109,6 +122,11 @@ include __DIR__ . '/../../includes/navbar.php';
                         </td>
                         <td data-label="Security">
                             <?= $l['encrypted'] ? '<span class="status-badge status-badge--success">AES-256</span>' : '<span class="status-badge status-badge--warning">Plain SQL</span>' ?>
+                            <?php if (!empty($l['verification_status'])): ?>
+                            <div class="cell-sub" style="margin-top:4px;color:<?= $l['verification_status'] === 'verified_ok' ? 'var(--success)' : 'var(--danger)' ?>;">
+                                <?= e($l['verification_status']) ?>
+                            </div>
+                            <?php endif; ?>
                         </td>
                         <td data-label="Size" class="cell-num"><?= number_format(((int)$l['file_size_bytes']) / 1024, 1) ?> KB</td>
                         <td data-label="Created" class="mono" style="font-size:0.78rem;color:var(--muted);">
@@ -117,7 +135,10 @@ include __DIR__ . '/../../includes/navbar.php';
                         </td>
                         <td data-label="Action">
                             <?php if ($exists): ?>
-                            <a href="?download=<?= urlencode($l['filename']) ?>" class="btn btn-sm btn-outline-secondary">Download</a>
+                            <div class="module-actions">
+                                <?= post_action_btn('backups.php', ['form_action' => 'verify_backup', 'filename' => $l['filename']], 'Verify', 'btn btn-sm btn-primary') ?>
+                                <a href="?download=<?= urlencode($l['filename']) ?>" class="btn btn-sm btn-outline-secondary">Download</a>
+                            </div>
                             <?php else: ?>
                             <span style="font-size:0.75rem;color:var(--muted);">Pruned</span>
                             <?php endif; ?>

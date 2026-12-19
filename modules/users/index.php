@@ -46,6 +46,8 @@ include __DIR__ . '/../../includes/navbar.php';
     </div>
     <div class="page-head__actions">
         <a href="<?= BASE_URL ?>/modules/admin/audit_logs.php" class="btn btn-outline-secondary">Audit Log</a>
+        <a href="<?= BASE_URL ?>/modules/admin/api_tokens.php" class="btn btn-outline-secondary">API Tokens</a>
+        <a href="<?= BASE_URL ?>/modules/admin/webhooks.php" class="btn btn-outline-secondary">ERP Webhooks</a>
         <a href="roles.php" class="btn btn-outline-secondary">Role Permissions</a>
         <a href="add.php" class="btn btn-primary">Add Staff User</a>
     </div>

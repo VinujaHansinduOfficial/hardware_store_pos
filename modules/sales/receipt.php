@@ -573,6 +573,16 @@ include __DIR__ . '/../../includes/navbar.php';
                     </span>
                 </a>
 
+                <!-- Print A4 Invoice -->
+                <a href="<?= BASE_URL ?>/print/invoice_a4.php?sale_id=<?= $sale_id ?>"
+                   target="_blank" class="action-btn">
+                    <span class="ab-icon">📄</span>
+                    <span class="ab-text">
+                        <span class="ab-title">Print A4 Tax Invoice</span>
+                        <span class="ab-sub">Formal A4 invoice with signature block</span>
+                    </span>
+                </a>
+
                 <!-- Browser print -->
                 <button onclick="browserPrint()" class="action-btn">
                     <span class="ab-icon">🖥️</span>

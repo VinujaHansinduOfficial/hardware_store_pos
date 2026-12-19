@@ -28,6 +28,11 @@ if (is_post() && ($_POST['action'] ?? '') === 'save_tax_settings') {
     $up->execute([$tenantId, 'tax_rate', number_format($taxRate, 2, '.', '')]);
     $up->execute([$tenantId, 'tax_reg_no', $taxReg]);
     $up->execute([$tenantId, 'allow_negative_stock', (string)$allowNeg]);
+    $up->execute([$tenantId, 'receipt_header', trim((string)($_POST['receipt_header'] ?? 'Hardware & Building Supplies'))]);
+    $up->execute([$tenantId, 'receipt_address', trim((string)($_POST['receipt_address'] ?? ''))]);
+    $up->execute([$tenantId, 'receipt_phone', trim((string)($_POST['receipt_phone'] ?? ''))]);
+    $up->execute([$tenantId, 'receipt_footer', trim((string)($_POST['receipt_footer'] ?? 'Thank you for your purchase!'))]);
+    $up->execute([$tenantId, 'receipt_show_sku', isset($_POST['receipt_show_sku']) ? '1' : '0']);
 
     AuditService::log($pdo, 'settings.tax_update', 'store_settings', $tenantId, [
         'tax_label' => $taxLabel,
@@ -54,6 +59,11 @@ $settings = [
     'tax_rate'             => (float)($kv['tax_rate'] ?? 0.0),
     'tax_reg_no'           => $kv['tax_reg_no'] ?? '',
     'allow_negative_stock' => (int)($kv['allow_negative_stock'] ?? 0),
+    'receipt_header'       => $kv['receipt_header'] ?? 'Hardware & Building Supplies',
+    'receipt_address'      => $kv['receipt_address'] ?? '',
+    'receipt_phone'        => $kv['receipt_phone'] ?? '',
+    'receipt_footer'       => $kv['receipt_footer'] ?? 'Thank you for your purchase!',
+    'receipt_show_sku'     => ($kv['receipt_show_sku'] ?? '1') === '1',
 ];
 
 $stmt = $pdo->prepare("
@@ -165,6 +175,27 @@ include __DIR__ . '/../../includes/navbar.php';
             <div style="display:flex;align-items:center;gap:8px;padding-bottom:8px;">
                 <input id="allowNeg" type="checkbox" name="allow_negative_stock" value="1" <?= !empty($settings['allow_negative_stock']) ? 'checked' : '' ?> style="width:17px;height:17px;accent-color:var(--primary);">
                 <label for="allowNeg" style="font-size:0.84rem;font-weight:600;margin:0;cursor:pointer;">Allow negative stock on server</label>
+            </div>
+            <div style="flex-basis:100%;height:1px;background:var(--border);margin:4px 0;"></div>
+            <div>
+                <label class="form-label" for="rcHdr">Receipt Header Subtitle</label>
+                <input id="rcHdr" type="text" name="receipt_header" class="form-control" value="<?= e($settings['receipt_header']) ?>" style="width:220px;">
+            </div>
+            <div>
+                <label class="form-label" for="rcAddr">Store Address (Receipt / A4)</label>
+                <input id="rcAddr" type="text" name="receipt_address" class="form-control" value="<?= e($settings['receipt_address']) ?>" style="width:240px;" placeholder="Street, City">
+            </div>
+            <div>
+                <label class="form-label" for="rcPhone">Store Phone</label>
+                <input id="rcPhone" type="text" name="receipt_phone" class="form-control mono" value="<?= e($settings['receipt_phone']) ?>" style="width:150px;">
+            </div>
+            <div style="flex:1;min-inline-size:240px;">
+                <label class="form-label" for="rcFoot">Receipt Footer Terms</label>
+                <input id="rcFoot" type="text" name="receipt_footer" class="form-control" value="<?= e($settings['receipt_footer']) ?>">
+            </div>
+            <div style="display:flex;align-items:center;gap:8px;padding-bottom:8px;">
+                <input id="rcSku" type="checkbox" name="receipt_show_sku" value="1" <?= !empty($settings['receipt_show_sku']) ? 'checked' : '' ?> style="width:17px;height:17px;accent-color:var(--primary);">
+                <label for="rcSku" style="font-size:0.84rem;font-weight:600;margin:0;cursor:pointer;">Show SKUs on A4 Invoice</label>
             </div>
             <button type="submit" class="btn btn-dark">Save Settings</button>
         </form>

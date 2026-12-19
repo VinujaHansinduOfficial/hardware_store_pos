@@ -36,6 +36,7 @@ $items->execute([$sale_id]);
 $items = $items->fetchAll();
 
 $salePayments = SaleService::getPayments($pdo, $sale_id, $tenantId);
+$tplSettings  = SaleService::getReceiptSettings($pdo, $tenantId);
 $item_disc_total = array_sum(array_column($items, 'item_discount'));
 ?>
 <!DOCTYPE html>
@@ -279,8 +280,10 @@ $item_disc_total = array_sum(array_column($items, 'item_discount'));
 
     <!-- Store header -->
     <div class="th-header">
-        <div class="th-store-name"><?= APP_NAME ?></div>
-        <div class="th-store-sub">උපාංග වෙළඳසල් · අලෙවිය</div>
+        <div class="th-store-name"><?= e(APP_NAME) ?></div>
+        <div class="th-store-sub"><?= e($tplSettings['receipt_header']) ?></div>
+        <?php if (!empty($tplSettings['receipt_address'])): ?><div class="th-store-sub"><?= e($tplSettings['receipt_address']) ?></div><?php endif; ?>
+        <?php if (!empty($tplSettings['receipt_phone'])): ?><div class="th-store-sub">Tel: <?= e($tplSettings['receipt_phone']) ?></div><?php endif; ?>
     </div>
 
     <!-- Receipt number -->
@@ -406,8 +409,8 @@ $item_disc_total = array_sum(array_column($items, 'item_discount'));
 
     <!-- Footer -->
     <div class="th-footer">
-        *** ඔබේ මිලදී ගැනීම සඳහා ස්තුතියි! ***<br>
-        <?= APP_NAME ?><br>
+        <?= e($tplSettings['receipt_footer']) ?><br>
+        <?= e(APP_NAME) ?><br>
         <?= date('d M Y H:i', strtotime($sale['sale_date'])) ?>
     </div>
 

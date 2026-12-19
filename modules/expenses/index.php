@@ -10,14 +10,35 @@ use App\Services\AuditService;
 
 Auth::requirePermission($pdo, 'expenses.manage');
 $tenantId = TenantScope::id($pdo);
+$canApproveExpense = Auth::can($pdo, 'expenses.approve');
+
+if (is_post() && ($_POST['form_action'] ?? '') === 'approve_expense') {
+    Auth::requirePermission($pdo, 'expenses.approve');
+    $eid = (int)($_POST['id'] ?? 0);
+    $decision = ($_POST['decision'] ?? '') === 'rejected' ? 'rejected' : 'approved';
+    $st = $pdo->prepare("UPDATE expenses SET approval_status = ?, approved_by = ?, approved_at = NOW() WHERE id = ? AND tenant_id = ? AND approval_status = 'pending'");
+    $st->execute([$decision, Auth::id(), $eid, $tenantId]);
+    if ($st->rowCount() > 0) {
+        AuditService::log($pdo, 'expense.' . $decision, 'expense', $eid);
+        Flash::set('success', "Expense #{$eid} marked {$decision}.");
+    }
+    redirect('index.php');
+}
 
 if (is_post() && ($_POST['form_action'] ?? '') === 'delete_expense') {
     $delId = (int)($_POST['id'] ?? 0);
-    $st = $pdo->prepare("DELETE FROM expenses WHERE id = ? AND tenant_id = ?");
-    $st->execute([$delId, $tenantId]);
-    if ($st->rowCount() > 0) {
-        AuditService::log($pdo, 'expense.delete', 'expense', $delId);
-        Flash::set('info', 'Expense entry deleted.');
+    $chk = $pdo->prepare("SELECT approval_status FROM expenses WHERE id = ? AND tenant_id = ?");
+    $chk->execute([$delId, $tenantId]);
+    $statusRow = $chk->fetchColumn();
+    if ($statusRow === 'approved') {
+        Flash::set('danger', 'Approved expenses are immutable and cannot be deleted. Record a reversing entry instead.');
+    } else {
+        $st = $pdo->prepare("DELETE FROM expenses WHERE id = ? AND tenant_id = ? AND approval_status <> 'approved'");
+        $st->execute([$delId, $tenantId]);
+        if ($st->rowCount() > 0) {
+            AuditService::log($pdo, 'expense.delete', 'expense', $delId);
+            Flash::set('info', 'Pending/rejected expense entry removed.');
+        }
     }
     redirect('index.php');
 }
@@ -42,11 +63,15 @@ if (is_post()) {
     if ($catId <= 0 || $amount <= 0 || $desc === '') {
         Flash::set('danger', 'Category, description, and a positive amount are required.');
     } else {
+        $initApproval = $canApproveExpense ? 'approved' : 'pending';
         $pdo->prepare("
-            INSERT INTO expenses (tenant_id, category_id, expense_date, amount, payment_method, reference_no, description, user_id)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-        ")->execute([$tenantId, $catId, $date, $amount, $method, $ref ?: null, $desc, Auth::id()]);
-        Flash::set('success', 'Expense of ' . format_money($amount) . ' recorded.');
+            INSERT INTO expenses (tenant_id, category_id, expense_date, amount, payment_method, reference_no, description, user_id, approval_status, approved_by, approved_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ")->execute([
+            $tenantId, $catId, $date, $amount, $method, $ref ?: null, $desc, Auth::id(),
+            $initApproval, $canApproveExpense ? Auth::id() : null, $canApproveExpense ? date('Y-m-d H:i:s') : null,
+        ]);
+        Flash::set('success', 'Expense of ' . format_money($amount) . ($initApproval === 'pending' ? ' submitted for approval.' : ' recorded and approved.'));
     }
     redirect('index.php');
 }
@@ -128,6 +153,7 @@ include __DIR__ . '/../../includes/navbar.php';
             <div class="card-header"><h2 class="card-header__title">Record Expense</h2></div>
             <div class="card-body">
                 <form method="post">
+                    <?= csrf_field() ?>
                     <div class="mb-3">
                         <label class="form-label" for="exCat">Category *</label>
                         <select id="exCat" name="category_id" class="form-select" required>
@@ -172,6 +198,7 @@ include __DIR__ . '/../../includes/navbar.php';
             <div class="card-header"><h2 class="card-header__title">Add Expense Category</h2></div>
             <div class="card-body">
                 <form method="post" style="display:flex;gap:8px;">
+                    <?= csrf_field() ?>
                     <input type="hidden" name="form_action" value="add_category">
                     <input type="text" name="new_category" class="form-control" placeholder="e.g. Security, Fuel" required>
                     <button type="submit" class="btn btn-secondary">Add</button>
@@ -217,12 +244,16 @@ include __DIR__ . '/../../includes/navbar.php';
                             <th>Category</th>
                             <th>Description</th>
                             <th>Source</th>
+                            <th>Approval</th>
                             <th style="text-align:end;">Amount</th>
                             <th></th>
                         </tr>
                     </thead>
                     <tbody>
-                        <?php foreach ($expenses as $e): ?>
+                        <?php foreach ($expenses as $e):
+                            $apSt = $e['approval_status'] ?? 'approved';
+                            $apCls = $apSt === 'approved' ? 'status-badge--success' : ($apSt === 'rejected' ? 'status-badge--danger' : 'status-badge--warning');
+                        ?>
                         <tr>
                             <td data-label="Date" class="mono" style="color:var(--muted);"><?= date('d M Y', strtotime($e['expense_date'])) ?></td>
                             <td data-label="Category"><span class="sku-chip"><?= e($e['category_name']) ?></span></td>
@@ -231,9 +262,18 @@ include __DIR__ . '/../../includes/navbar.php';
                                 <?php if ($e['reference_no']): ?><div class="cell-sub mono">Ref: <?= e($e['reference_no']) ?></div><?php endif; ?>
                             </td>
                             <td data-label="Source"><?= e($e['payment_method']) ?></td>
+                            <td data-label="Approval"><span class="status-badge <?= $apCls ?>"><?= ucfirst(e($apSt)) ?></span></td>
                             <td data-label="Amount" class="cell-num" style="color:var(--danger);font-weight:700;"><?= format_money($e['amount']) ?></td>
                             <td style="text-align:end;">
-                                <?= post_action_btn('index.php', ['form_action' => 'delete_expense', 'id' => (int)$e['id']], '✕', 'btn btn-sm btn-danger', 'Delete this expense?') ?>
+                                <div class="module-actions">
+                                    <?php if ($apSt === 'pending' && $canApproveExpense): ?>
+                                    <?= post_action_btn('index.php', ['form_action' => 'approve_expense', 'id' => (int)$e['id'], 'decision' => 'approved'], 'Approve', 'btn btn-sm btn-success') ?>
+                                    <?= post_action_btn('index.php', ['form_action' => 'approve_expense', 'id' => (int)$e['id'], 'decision' => 'rejected'], 'Reject', 'btn btn-sm btn-outline-secondary') ?>
+                                    <?php endif; ?>
+                                    <?php if ($apSt !== 'approved'): ?>
+                                    <?= post_action_btn('index.php', ['form_action' => 'delete_expense', 'id' => (int)$e['id']], '✕', 'btn btn-sm btn-danger', 'Delete this non-approved expense?') ?>
+                                    <?php endif; ?>
+                                </div>
                             </td>
                         </tr>
                         <?php endforeach; ?>

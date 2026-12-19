@@ -107,6 +107,7 @@ include __DIR__ . '/../../includes/navbar.php';
                 <?php endforeach; ?>
             </ul>
             <form method="post" style="margin-top:auto;display:flex;gap:6px;padding-top:10px;border-top:1px solid var(--border);">
+                <?= csrf_field() ?>
                 <input type="hidden" name="plan_id" value="<?= (int)$pl['id'] ?>">
                 <select name="billing_cycle" class="form-select" style="height:36px;padding:4px 8px;font-size:0.8rem;width:auto;">
                     <option value="monthly">Monthly</option>

@@ -20,7 +20,7 @@ if (!$quote || (int)($quote['tenant_id'] ?? 1) !== $tenantId) {
 
 if (is_post() && isset($_POST['set_status'])) {
     $st = (string)$_POST['set_status'];
-    if (in_array($st, ['sent', 'accepted', 'expired'], true) && $quote['status'] !== 'converted') {
+    if (in_array($st, ['draft', 'pending', 'sent', 'accepted', 'rejected', 'expired'], true) && $quote['status'] !== 'converted') {
         $pdo->prepare("UPDATE quotations SET status = ? WHERE id = ? AND tenant_id = ?")->execute([$st, $id, $tenantId]);
         Flash::set('success', 'Quotation status updated to ' . ucfirst($st) . '.');
         redirect('view.php?id=' . $id);
@@ -68,6 +68,7 @@ include __DIR__ . '/../../includes/navbar.php';
         <button type="button" class="btn btn-dark btn-sm" onclick="window.print()">Print / Save PDF</button>
         <?php if ($quote['status'] !== 'converted'): ?>
         <?= post_action_btn('view.php?id=' . $id, ['id' => $id, 'set_status' => 'accepted'], 'Mark Accepted', 'btn btn-outline-secondary btn-sm') ?>
+        <?= post_action_btn('view.php?id=' . $id, ['id' => $id, 'set_status' => 'rejected'], 'Mark Rejected', 'btn btn-outline-secondary btn-sm') ?>
         <a href="<?= BASE_URL ?>/modules/sales/pos.php?quote_id=<?= $id ?>" class="btn btn-primary btn-sm">Convert to Sale in POS</a>
         <?php elseif (!empty($quote['converted_sale_id'])): ?>
         <a href="<?= BASE_URL ?>/modules/sales/receipt.php?sale_id=<?= (int)$quote['converted_sale_id'] ?>" class="btn btn-success btn-sm">View Converted Sale</a>
@@ -142,6 +143,18 @@ include __DIR__ . '/../../includes/navbar.php';
             <div style="display:flex;justify-content:space-between;padding:4px 0;font-size:0.86rem;">
                 <span style="color:var(--muted);">Quotation Discount</span>
                 <span class="mono" style="color:var(--danger);">− <?= format_money($quote['discount']) ?></span>
+            </div>
+            <?php endif; ?>
+            <?php if ((float)($quote['tax_amount'] ?? 0) > 0): ?>
+            <div style="display:flex;justify-content:space-between;padding:4px 0;font-size:0.86rem;">
+                <span style="color:var(--muted);">Tax / VAT (<?= format_qty($quote['tax_rate'] ?? 0) ?>%)</span>
+                <span class="mono"><?= format_money($quote['tax_amount']) ?></span>
+            </div>
+            <?php endif; ?>
+            <?php if ((float)($quote['transport_charge'] ?? 0) > 0): ?>
+            <div style="display:flex;justify-content:space-between;padding:4px 0;font-size:0.86rem;">
+                <span style="color:var(--muted);">Transport / Delivery</span>
+                <span class="mono"><?= format_money($quote['transport_charge']) ?></span>
             </div>
             <?php endif; ?>
             <div style="display:flex;justify-content:space-between;padding-top:10px;margin-top:6px;border-top:1.5px solid var(--border);font-family:var(--font-display);font-weight:800;font-size:1.15rem;">
