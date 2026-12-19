@@ -3,13 +3,22 @@ require_once __DIR__ . '/../../config/config.php';
 require_once __DIR__ . '/../../config/database.php';
 require_once __DIR__ . '/../../includes/helpers.php';
 
+use App\Core\Auth;
+use App\Core\TenantScope;
+
+Auth::requirePermission($pdo, 'products.manage');
+$tenantId = TenantScope::id($pdo);
+
 $pageTitle = page_title('Subcategories');
-$rows = $pdo->query("
+$stmt = $pdo->prepare("
     SELECT sc.*, c.name AS category_name
     FROM subcategories sc
     LEFT JOIN categories c ON c.id = sc.category_id
+    WHERE sc.tenant_id = ?
     ORDER BY sc.id DESC
-")->fetchAll();
+");
+$stmt->execute([$tenantId]);
+$rows = $stmt->fetchAll();
 
 $totalCount = count($rows);
 
@@ -69,7 +78,7 @@ include __DIR__ . '/../../includes/navbar.php';
                     <td data-label="Actions">
                         <div class="module-actions">
                             <a class="btn btn-sm btn-warning" href="edit.php?id=<?= (int)$row['id'] ?>">Edit</a>
-                            <a class="btn btn-sm btn-secondary" href="deactivate.php?id=<?= (int)$row['id'] ?>">Toggle</a>
+                            <?= post_action_btn('deactivate.php', ['id' => (int)$row['id']], 'Toggle', 'btn btn-sm btn-secondary') ?>
                         </div>
                     </td>
                 </tr>

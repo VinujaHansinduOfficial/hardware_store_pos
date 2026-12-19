@@ -5,8 +5,10 @@ require_once __DIR__ . '/../../includes/helpers.php';
 
 use App\Core\Auth;
 use App\Core\Flash;
+use App\Core\TenantScope;
 
 Auth::requirePermission($pdo, 'contractors.manage');
+$tenantId = TenantScope::id($pdo);
 
 if (is_post()) {
     $action = $_POST['form_action'] ?? '';
@@ -23,9 +25,9 @@ if (is_post()) {
             Flash::set('danger', 'Contractor name and phone are required.');
         } else {
             $pdo->prepare("
-                INSERT INTO customers (name, customer_type, company_name, phone, address, outstanding_balance, credit_limit, credit_days, contractor_discount_pct, is_active)
-                VALUES (?, 'contractor', ?, ?, ?, 0, ?, ?, ?, 1)
-            ")->execute([$name, $company ?: null, $phone, $address ?: null, $limit, $days, $disc]);
+                INSERT INTO customers (tenant_id, name, customer_type, company_name, phone, address, outstanding_balance, credit_limit, credit_days, contractor_discount_pct, is_active)
+                VALUES (?, ?, 'contractor', ?, ?, ?, 0, ?, ?, ?, 1)
+            ")->execute([$tenantId, $name, $company ?: null, $phone, $address ?: null, $limit, $days, $disc]);
             Flash::set('success', "Contractor account '{$name}' created.");
         }
         redirect('index.php');
@@ -39,6 +41,8 @@ if (is_post()) {
 
         if ($cid <= 0 || $pname === '') {
             Flash::set('danger', 'Select a contractor and enter a project / site name.');
+        } elseif (!TenantScope::find($pdo, 'customers', $cid, $tenantId)) {
+            Flash::set('danger', 'Selected contractor not found.');
         } else {
             $pdo->prepare("
                 INSERT INTO contractor_projects (customer_id, project_name, site_address, budget_estimate, status)
@@ -50,23 +54,28 @@ if (is_post()) {
     }
 }
 
-$contractors = $pdo->query("
+$cStmt = $pdo->prepare("
     SELECT c.*,
            (SELECT COUNT(*) FROM contractor_projects cp WHERE cp.customer_id = c.id AND cp.status = 'active') AS active_projects,
-           (SELECT COALESCE(SUM(s.net_amount), 0) FROM sales s WHERE s.customer_id = c.id) AS lifetime_spend
+           (SELECT COALESCE(SUM(s.net_amount), 0) FROM sales s WHERE s.customer_id = c.id AND s.tenant_id = ? AND s.status NOT IN ('voided','refunded')) AS lifetime_spend
     FROM customers c
-    WHERE c.customer_type = 'contractor'
+    WHERE c.tenant_id = ? AND c.customer_type = 'contractor'
     ORDER BY c.id DESC
-")->fetchAll();
+");
+$cStmt->execute([$tenantId, $tenantId]);
+$contractors = $cStmt->fetchAll();
 
-$projects = $pdo->query("
+$pStmt = $pdo->prepare("
     SELECT cp.*, c.name AS contractor_name, c.company_name,
-           (SELECT COALESCE(SUM(s.net_amount), 0) FROM sales s WHERE s.project_id = cp.id) AS billed_total
+           (SELECT COALESCE(SUM(s.net_amount), 0) FROM sales s WHERE s.project_id = cp.id AND s.tenant_id = ? AND s.status NOT IN ('voided','refunded')) AS billed_total
     FROM contractor_projects cp
     JOIN customers c ON c.id = cp.customer_id
+    WHERE c.tenant_id = ?
     ORDER BY cp.status ASC, cp.id DESC
     LIMIT 100
-")->fetchAll();
+");
+$pStmt->execute([$tenantId, $tenantId]);
+$projects = $pStmt->fetchAll();
 
 $pageTitle = page_title('Contractor Accounts');
 include __DIR__ . '/../../includes/header.php';
@@ -217,7 +226,10 @@ include __DIR__ . '/../../includes/navbar.php';
                     <td data-label="Billed" class="cell-num cell-primary"><?= format_money($pr['billed_total']) ?></td>
                     <td data-label="Budget" class="cell-num" style="color:var(--muted);"><?= format_money($pr['budget_estimate']) ?></td>
                     <td data-label="Actions">
-                        <a href="<?= BASE_URL ?>/modules/sales/pos.php?customer_id=<?= (int)$pr['customer_id'] ?>&project_id=<?= (int)$pr['id'] ?>" class="btn btn-sm btn-primary">Bill to Site →</a>
+                        <div class="module-actions">
+                            <a href="project.php?id=<?= (int)$pr['id'] ?>" class="btn btn-sm btn-outline-secondary">Site Hub</a>
+                            <a href="<?= BASE_URL ?>/modules/sales/pos.php?customer_id=<?= (int)$pr['customer_id'] ?>&project_id=<?= (int)$pr['id'] ?>" class="btn btn-sm btn-primary">Bill to Site →</a>
+                        </div>
                     </td>
                 </tr>
                 <?php endforeach; ?>

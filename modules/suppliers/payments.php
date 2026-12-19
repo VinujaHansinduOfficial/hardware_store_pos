@@ -4,9 +4,12 @@ require_once __DIR__ . '/../../config/database.php';
 require_once __DIR__ . '/../../includes/helpers.php';
 
 use App\Core\Auth;
+use App\Core\ErrorHandler;
 use App\Core\Flash;
+use App\Core\TenantScope;
 
 Auth::requirePermission($pdo, 'suppliers.manage');
+$tenantId = TenantScope::id($pdo);
 
 $selectedSupId = (int)($_GET['supplier_id'] ?? 0);
 
@@ -21,35 +24,46 @@ if (is_post()) {
     } else {
         $pdo->beginTransaction();
         try {
+            TenantScope::assertOwns($pdo, 'suppliers', $sid, $tenantId);
             $pdo->prepare("
-                INSERT INTO supplier_payments (supplier_id, amount, payment_method, payment_date, notes)
-                VALUES (?, ?, ?, NOW(), ?)
-            ")->execute([$sid, $amount, $method, $notes ?: null]);
+                INSERT INTO supplier_payments (tenant_id, supplier_id, amount, payment_method, payment_date, notes)
+                VALUES (?, ?, ?, ?, NOW(), ?)
+            ")->execute([$tenantId, $sid, $amount, $method, $notes ?: null]);
 
             $pdo->prepare("
                 UPDATE suppliers
                 SET outstanding_balance = GREATEST(0, outstanding_balance - ?)
-                WHERE id = ?
-            ")->execute([$amount, $sid]);
+                WHERE id = ? AND tenant_id = ?
+            ")->execute([$amount, $sid, $tenantId]);
 
             $pdo->commit();
             Flash::set('success', 'Supplier payment of ' . format_money($amount) . ' recorded.');
             redirect('payments.php?supplier_id=' . $sid);
+        } catch (RuntimeException $e) {
+            if ($pdo->inTransaction()) $pdo->rollBack();
+            Flash::set('danger', $e->getMessage());
         } catch (Throwable $e) {
-            $pdo->rollBack();
-            Flash::set('danger', 'Payment failed: ' . $e->getMessage());
+            if ($pdo->inTransaction()) $pdo->rollBack();
+            ErrorHandler::log('SUP_PAY_ERR', $e->getMessage());
+            Flash::set('danger', 'Unable to record supplier payment. Please try again.');
         }
     }
 }
 
-$suppliers = $pdo->query("SELECT id, name, phone, outstanding_balance FROM suppliers WHERE is_active = 1 ORDER BY outstanding_balance DESC, name ASC")->fetchAll();
-$payments  = $pdo->query("
+$sSt = $pdo->prepare("SELECT id, name, phone, outstanding_balance FROM suppliers WHERE is_active = 1 AND tenant_id = ? ORDER BY outstanding_balance DESC, name ASC");
+$sSt->execute([$tenantId]);
+$suppliers = $sSt->fetchAll();
+
+$pSt = $pdo->prepare("
     SELECT sp.*, s.name AS supplier_name
     FROM supplier_payments sp
     JOIN suppliers s ON s.id = sp.supplier_id
+    WHERE sp.tenant_id = ?
     ORDER BY sp.payment_date DESC, sp.id DESC
     LIMIT 100
-")->fetchAll();
+");
+$pSt->execute([$tenantId]);
+$payments = $pSt->fetchAll();
 
 $pageTitle = page_title('Supplier Payments');
 include __DIR__ . '/../../includes/header.php';

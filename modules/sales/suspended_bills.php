@@ -5,16 +5,21 @@ require_once __DIR__ . '/../../includes/helpers.php';
 
 use App\Core\Auth;
 use App\Core\Flash;
+use App\Core\TenantScope;
 
 Auth::requirePermission($pdo, 'pos.access');
+$tenantId = TenantScope::id($pdo);
 
-if (isset($_GET['delete'])) {
-    $pdo->prepare("DELETE FROM held_bills WHERE id = ?")->execute([(int)$_GET['delete']]);
+if (is_post() && ($_POST['action'] ?? '') === 'delete') {
+    $pdo->prepare("DELETE FROM held_bills WHERE id = ? AND tenant_id = ?")
+        ->execute([(int)($_POST['id'] ?? 0), $tenantId]);
     Flash::set('info', 'Suspended bill deleted.');
     redirect('suspended_bills.php');
 }
 
-$bills = $pdo->query("SELECT * FROM held_bills ORDER BY created_at DESC")->fetchAll();
+$bStmt = $pdo->prepare("SELECT * FROM held_bills WHERE tenant_id = ? ORDER BY created_at DESC");
+$bStmt->execute([$tenantId]);
+$bills = $bStmt->fetchAll();
 
 $pageTitle = page_title('Suspended Bills');
 include __DIR__ . '/../../includes/header.php';
@@ -83,7 +88,7 @@ include __DIR__ . '/../../includes/navbar.php';
                     <td data-label="Actions">
                         <div class="module-actions">
                             <a href="pos.php?resume_id=<?= (int)$b['id'] ?>" class="btn btn-sm btn-primary">Resume in POS</a>
-                            <a href="?delete=<?= (int)$b['id'] ?>" class="btn btn-sm btn-danger" onclick="return confirm('Delete this held bill?')">Delete</a>
+                            <?= post_action_btn('suspended_bills.php', ['action' => 'delete', 'id' => (int)$b['id']], 'Delete', 'btn btn-sm btn-danger', 'Delete this held bill?') ?>
                         </div>
                     </td>
                 </tr>

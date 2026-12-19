@@ -3,10 +3,41 @@ require_once __DIR__ . '/../../config/config.php';
 require_once __DIR__ . '/../../config/database.php';
 require_once __DIR__ . '/../../includes/helpers.php';
 
-$sale_id = (int)($_GET['sale_id'] ?? 0);
+use App\Core\Auth;
+use App\Core\ErrorHandler;
+use App\Core\Flash;
+use App\Core\TenantScope;
+use App\Services\SaleService;
+
+Auth::requireLogin();
+$tenantId = TenantScope::id($pdo);
+
+$sale_id = (int)($_GET['sale_id'] ?? $_POST['sale_id'] ?? 0);
 if (!$sale_id) { header('Location: pos.php'); exit; }
 
-// Fetch sale
+// Handle Manager-PIN-protected Void Sale
+if (is_post() && ($_POST['action'] ?? '') === 'void_sale') {
+    Auth::requirePermission($pdo, 'returns.manage');
+    try {
+        SaleService::voidSale(
+            $pdo,
+            $sale_id,
+            trim((string)($_POST['void_reason'] ?? '')),
+            trim((string)($_POST['manager_pin'] ?? '')),
+            (int)Auth::id(),
+            $tenantId
+        );
+        Flash::set('success', "Sale #" . str_pad((string)$sale_id, 5, '0', STR_PAD_LEFT) . " voided and inventory restocked.");
+    } catch (RuntimeException $e) {
+        Flash::set('danger', $e->getMessage());
+    } catch (Throwable $e) {
+        ErrorHandler::log('VOID_SALE_ERR', $e->getMessage());
+        Flash::set('danger', 'Unable to void sale. Please try again.');
+    }
+    redirect('receipt.php?sale_id=' . $sale_id);
+}
+
+// Fetch sale (tenant-scoped)
 $stmt = $pdo->prepare("
     SELECT s.*,
            c.name  AS customer_name,
@@ -14,11 +45,14 @@ $stmt = $pdo->prepare("
            c.email AS customer_email
     FROM   sales s
     LEFT JOIN customers c ON c.id = s.customer_id
-    WHERE  s.id = ?
+    WHERE  s.id = ? AND s.tenant_id = ?
 ");
-$stmt->execute([$sale_id]);
+$stmt->execute([$sale_id, $tenantId]);
 $sale = $stmt->fetch();
-if (!$sale) { die('Sale not found.'); }
+if (!$sale) {
+    http_response_code(404);
+    exit('Sale not found.');
+}
 
 // Fetch items
 $items = $pdo->prepare("
@@ -30,6 +64,32 @@ $items = $pdo->prepare("
 ");
 $items->execute([$sale_id]);
 $items = $items->fetchAll();
+
+// Fetch split / single payment legs
+$salePayments = SaleService::getPayments($pdo, $sale_id, $tenantId);
+
+// Build pre-formatted WhatsApp receipt text
+$waLines = [
+    '*' . APP_NAME . '*',
+    'Receipt #' . str_pad((string)$sale_id, 5, '0', STR_PAD_LEFT),
+    'Date: ' . date('d M Y, H:i', strtotime($sale['sale_date'])),
+    'Customer: ' . ($sale['customer_name'] ?: 'Walk-in'),
+    '---',
+];
+foreach ($items as $it) {
+    $waLines[] = $it['product_name'] . ' x ' . format_qty($it['qty']) . ' = ' . CURRENCY . ' ' . number_format((float)$it['line_total'], 2);
+}
+if ((float)($sale['tax_amount'] ?? 0) > 0) {
+    $waLines[] = 'VAT (' . format_qty($sale['tax_rate']) . '%): ' . CURRENCY . ' ' . number_format((float)$sale['tax_amount'], 2);
+}
+$waLines[] = '---';
+$waLines[] = '*Total: ' . CURRENCY . ' ' . number_format((float)$sale['net_amount'], 2) . '* (' . $sale['payment_method'] . ')';
+$waLines[] = 'Thank you for your business!';
+$waPhone = preg_replace('/\D+/', '', (string)($sale['customer_phone'] ?? ''));
+if (strlen($waPhone) === 10 && str_starts_with($waPhone, '0')) {
+    $waPhone = '94' . substr($waPhone, 1);
+}
+$waUrl = 'https://wa.me/' . $waPhone . '?text=' . rawurlencode(implode("\n", $waLines));
 
 $pageTitle = page_title('Receipt #' . $sale_id);
 include __DIR__ . '/../../includes/header.php';
@@ -410,6 +470,12 @@ include __DIR__ . '/../../includes/navbar.php';
                     <span class="rt-value disc">− <?= CURRENCY ?> <?= number_format($sale['bill_discount'], 2) ?></span>
                 </div>
                 <?php endif; ?>
+                <?php if ((float)($sale['tax_amount'] ?? 0) > 0): ?>
+                <div class="rt-row">
+                    <span class="rt-label">VAT / Tax (<?= format_qty($sale['tax_rate']) ?>%)</span>
+                    <span class="rt-value"><?= CURRENCY ?> <?= number_format((float)$sale['tax_amount'], 2) ?></span>
+                </div>
+                <?php endif; ?>
                 <div class="rt-row rt-grand">
                     <span class="rt-label">Grand Total</span>
                     <span class="rt-value"><?= CURRENCY ?> <?= number_format($sale['net_amount'], 2) ?></span>
@@ -422,6 +488,26 @@ include __DIR__ . '/../../includes/navbar.php';
                 <div class="rt-row">
                     <span class="rt-label">Change Due</span>
                     <span class="rt-value"><?= CURRENCY ?> <?= number_format($sale['change_due'] ?? 0, 2) ?></span>
+                </div>
+                <?php endif; ?>
+                <?php if (count($salePayments) > 1 || (float)($sale['balance_due'] ?? 0) > 0): ?>
+                <div style="margin-top:8px;padding-top:8px;border-top:1px dashed var(--border);">
+                    <div style="font-size:0.68rem;font-weight:700;text-transform:uppercase;letter-spacing:0.06em;color:var(--muted);margin-bottom:4px;">Payment Breakdown</div>
+                    <?php foreach ($salePayments as $sp): ?>
+                    <div class="rt-row">
+                        <span class="rt-label">
+                            <?= $sp['payment_method'] === 'Outstanding' ? 'Credit / Account' : e($sp['payment_method']) ?>
+                            <?= !empty($sp['reference_no']) ? ' (' . e($sp['reference_no']) . ')' : '' ?>
+                        </span>
+                        <span class="rt-value"><?= CURRENCY ?> <?= number_format((float)$sp['amount'], 2) ?></span>
+                    </div>
+                    <?php endforeach; ?>
+                    <?php if ((float)($sale['balance_due'] ?? 0) > 0): ?>
+                    <div class="rt-row" style="color:var(--danger);font-weight:700;">
+                        <span class="rt-label" style="color:var(--danger);">Balance Charged to Account</span>
+                        <span class="rt-value" style="color:var(--danger);"><?= CURRENCY ?> <?= number_format((float)$sale['balance_due'], 2) ?></span>
+                    </div>
+                    <?php endif; ?>
                 </div>
                 <?php endif; ?>
             </div>
@@ -496,6 +582,15 @@ include __DIR__ . '/../../includes/navbar.php';
                     </span>
                 </button>
 
+                <!-- WhatsApp Receipt -->
+                <a href="<?= e($waUrl) ?>" target="_blank" rel="noopener" class="action-btn">
+                    <span class="ab-icon">💬</span>
+                    <span class="ab-text">
+                        <span class="ab-title">Send via WhatsApp</span>
+                        <span class="ab-sub"><?= $sale['customer_phone'] ? e($sale['customer_phone']) : 'Share itemized receipt' ?></span>
+                    </span>
+                </a>
+
                 <hr style="border:none;border-top:1px solid var(--border);margin:4px 0;">
 
                 <!-- New sale -->
@@ -536,6 +631,32 @@ include __DIR__ . '/../../includes/navbar.php';
 
             </div>
         </div>
+
+        <?php if (!in_array($sale['status'], ['voided', 'refunded'], true) && Auth::can($pdo, 'returns.manage')): ?>
+        <div class="card" style="margin-top:14px;border-color:var(--danger-border);">
+            <div class="card-header"><h2 class="card-header__title" style="color:var(--danger);">Void Sale (Manager PIN)</h2></div>
+            <div class="card-body">
+                <form method="post" onsubmit="return confirm('Void this invoice and restock all items?')">
+                    <?= csrf_field() ?>
+                    <input type="hidden" name="action" value="void_sale">
+                    <input type="hidden" name="sale_id" value="<?= $sale_id ?>">
+                    <div class="mb-2">
+                        <label class="form-label" for="voidReason">Reason *</label>
+                        <input id="voidReason" type="text" name="void_reason" class="form-control" required placeholder="e.g. Wrong customer billed">
+                    </div>
+                    <div class="mb-3">
+                        <label class="form-label" for="voidPin">Manager / Admin PIN *</label>
+                        <input id="voidPin" type="password" name="manager_pin" class="form-control mono" inputmode="numeric" minlength="4" maxlength="10" required placeholder="4-6 digit PIN" autocomplete="off">
+                    </div>
+                    <button type="submit" class="btn btn-danger" style="width:100%;">Authorize Void &amp; Restock</button>
+                </form>
+            </div>
+        </div>
+        <?php elseif ($sale['status'] === 'voided'): ?>
+        <div class="alert alert-danger" style="margin-top:14px;">
+            <strong>VOIDED</strong><?= !empty($sale['void_reason']) ? ': ' . e($sale['void_reason']) : '' ?>
+        </div>
+        <?php endif; ?>
 
     </div><!-- /action-panel -->
 </div><!-- /receipt-page -->

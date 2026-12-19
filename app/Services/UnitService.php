@@ -67,18 +67,21 @@ class UnitService
     /**
      * Loads a map of product_id => units[] in two queries for fast POS hydration.
      */
-    public static function getAllProductUnitsMap(PDO $pdo): array
+    public static function getAllProductUnitsMap(PDO $pdo, ?int $tenantId = null): array
     {
+        $tid = $tenantId ?? \App\Core\TenantScope::id($pdo);
         $map = [];
-        $prods = $pdo->query("
+        $pSt = $pdo->prepare("
             SELECT p.id, p.unit_id, p.selling_price, p.barcode,
                    COALESCE(u.name, 'Piece') AS unit_name,
                    COALESCE(u.short_name, 'pcs') AS short_name,
                    COALESCE(u.allow_decimal, 0) AS allow_decimal
             FROM products p
             LEFT JOIN units u ON u.id = p.unit_id
-            WHERE p.is_active = 1
-        ")->fetchAll();
+            WHERE p.is_active = 1 AND p.tenant_id = ?
+        ");
+        $pSt->execute([$tid]);
+        $prods = $pSt->fetchAll();
 
         foreach ($prods as $p) {
             $pid = (int)$p['id'];
@@ -94,14 +97,17 @@ class UnitService
             ]];
         }
 
-        $convs = $pdo->query("
+        $cSt = $pdo->prepare("
             SELECT pu.product_id, pu.unit_id, pu.conversion_factor, pu.selling_price, pu.barcode,
                    u.name AS unit_name, u.short_name, u.allow_decimal
             FROM product_units pu
+            JOIN products p ON p.id = pu.product_id
             JOIN units u ON u.id = pu.unit_id
-            WHERE u.is_active = 1
+            WHERE u.is_active = 1 AND p.tenant_id = ?
             ORDER BY pu.conversion_factor ASC
-        ")->fetchAll();
+        ");
+        $cSt->execute([$tid]);
+        $convs = $cSt->fetchAll();
 
         foreach ($convs as $c) {
             $pid = (int)$c['product_id'];

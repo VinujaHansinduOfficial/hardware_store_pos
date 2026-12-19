@@ -8,9 +8,9 @@ use App\Core\Flash;
 
 Auth::requirePermission($pdo, 'products.manage');
 
-if (isset($_GET['toggle'])) {
+if (is_post() && ($_POST['action'] ?? '') === 'toggle') {
     $pdo->prepare("UPDATE units SET is_active = IF(is_active = 1, 0, 1) WHERE id = ?")
-        ->execute([(int)$_GET['toggle']]);
+        ->execute([(int)($_POST['id'] ?? 0)]);
     Flash::set('success', 'Unit status updated.');
     redirect('index.php');
 }
@@ -109,7 +109,7 @@ include __DIR__ . '/../../includes/navbar.php';
                         </td>
                         <td data-label="Status"><?= active_badge($u['is_active']) ?></td>
                         <td data-label="Action">
-                            <a href="?toggle=<?= (int)$u['id'] ?>" class="btn btn-sm btn-secondary">Toggle</a>
+                            <?= post_action_btn('index.php', ['action' => 'toggle', 'id' => (int)$u['id']], 'Toggle', 'btn btn-sm btn-secondary') ?>
                         </td>
                     </tr>
                     <?php endforeach; ?>

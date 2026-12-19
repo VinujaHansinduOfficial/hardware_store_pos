@@ -44,9 +44,12 @@
         if (!navigator.onLine) return { synced: 0, remaining: queue.length, offline: true };
 
         try {
+            const csrfMeta = document.querySelector('meta[name="csrf-token"]');
+            const headers = { 'Content-Type': 'application/json' };
+            if (csrfMeta && csrfMeta.content) headers['X-CSRF-Token'] = csrfMeta.content;
             const res = await fetch(`${baseUrl}/ajax/sync_ajax.php`, {
                 method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
+                headers,
                 body: JSON.stringify({ sales: queue })
             });
             const data = await res.json();

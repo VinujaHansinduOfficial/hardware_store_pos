@@ -6,25 +6,32 @@ use PDO;
 class CashClosingService
 {
     /**
-     * Computes live daily cash flow & sales breakdown for a given date (YYYY-MM-DD).
+     * Computes live daily cash flow & sales breakdown for a given date (YYYY-MM-DD),
+     * aggregating exact tender legs from sale_payments so split payments are reconciled accurately.
      */
-    public static function calculateSummary(PDO $pdo, string $date, float $openingFloat = 0.0): array
+    public static function calculateSummary(PDO $pdo, string $date, float $openingFloat = 0.0, ?int $tenantId = null): array
     {
-        // Sales by payment method
-        $sStmt = $pdo->prepare("
-            SELECT payment_method, status, COUNT(*) AS cnt, COALESCE(SUM(net_amount), 0) AS total
-            FROM sales
-            WHERE DATE(sale_date) = ?
-            GROUP BY payment_method, status
-        ");
-        $sStmt->execute([$date]);
+        $tid = $tenantId ?? \App\Core\TenantScope::id($pdo);
 
-        $cashSales = 0.0; $cardSales = 0.0; $bankSales = 0.0; $creditSales = 0.0; $txCount = 0;
+        $txStmt = $pdo->prepare("SELECT COUNT(*) FROM sales WHERE tenant_id = ? AND DATE(sale_date) = ? AND status NOT IN ('voided', 'refunded')");
+        $txStmt->execute([$tid, $date]);
+        $txCount = (int)$txStmt->fetchColumn();
+
+        // Tender legs from sale_payments
+        $sStmt = $pdo->prepare("
+            SELECT sp.payment_method, COALESCE(SUM(sp.amount), 0) AS total
+            FROM sale_payments sp
+            JOIN sales s ON s.id = sp.sale_id
+            WHERE s.tenant_id = ? AND DATE(s.sale_date) = ? AND s.status NOT IN ('voided', 'refunded')
+            GROUP BY sp.payment_method
+        ");
+        $sStmt->execute([$tid, $date]);
+
+        $cashSales = 0.0; $cardSales = 0.0; $bankSales = 0.0; $creditSales = 0.0;
         foreach ($sStmt->fetchAll() as $r) {
-            $txCount += (int)$r['cnt'];
             $amt = (float)$r['total'];
-            $pm = strtolower($r['payment_method']);
-            if ($r['status'] === 'outstanding' || $pm === 'outstanding') {
+            $pm = strtolower((string)$r['payment_method']);
+            if ($pm === 'outstanding' || $pm === 'credit') {
                 $creditSales += $amt;
             } elseif ($pm === 'cash') {
                 $cashSales += $amt;
@@ -36,8 +43,8 @@ class CashClosingService
         }
 
         // Customer cash collections
-        $cpStmt = $pdo->prepare("SELECT COALESCE(SUM(amount), 0) FROM customer_payments WHERE DATE(payment_date) = ? AND LOWER(payment_method) = 'cash'");
-        $cpStmt->execute([$date]);
+        $cpStmt = $pdo->prepare("SELECT COALESCE(SUM(amount), 0) FROM customer_payments WHERE tenant_id = ? AND DATE(payment_date) = ? AND LOWER(payment_method) = 'cash'");
+        $cpStmt->execute([$tid, $date]);
         $customerCashIn = (float)$cpStmt->fetchColumn();
 
         // Cash refunds
@@ -45,19 +52,19 @@ class CashClosingService
             SELECT COALESCE(SUM(r.refund_amount), 0)
             FROM returns r
             LEFT JOIN sales s ON s.id = r.sale_id
-            WHERE DATE(r.return_date) = ? AND LOWER(COALESCE(s.payment_method, 'cash')) = 'cash'
+            WHERE r.tenant_id = ? AND DATE(r.return_date) = ? AND LOWER(COALESCE(s.payment_method, 'cash')) IN ('cash', 'split')
         ");
-        $rfStmt->execute([$date]);
+        $rfStmt->execute([$tid, $date]);
         $cashRefunds = (float)$rfStmt->fetchColumn();
 
         // Cash expenses
-        $exStmt = $pdo->prepare("SELECT COALESCE(SUM(amount), 0) FROM expenses WHERE expense_date = ? AND LOWER(payment_method) = 'cash'");
-        $exStmt->execute([$date]);
+        $exStmt = $pdo->prepare("SELECT COALESCE(SUM(amount), 0) FROM expenses WHERE tenant_id = ? AND expense_date = ? AND LOWER(payment_method) = 'cash'");
+        $exStmt->execute([$tid, $date]);
         $cashExpenses = (float)$exStmt->fetchColumn();
 
         // Supplier cash payouts
-        $spStmt = $pdo->prepare("SELECT COALESCE(SUM(amount), 0) FROM supplier_payments WHERE DATE(payment_date) = ? AND LOWER(payment_method) = 'cash'");
-        $spStmt->execute([$date]);
+        $spStmt = $pdo->prepare("SELECT COALESCE(SUM(amount), 0) FROM supplier_payments WHERE tenant_id = ? AND DATE(payment_date) = ? AND LOWER(payment_method) = 'cash'");
+        $spStmt->execute([$tid, $date]);
         $supplierCashOut = (float)$spStmt->fetchColumn();
 
         // Manual cashbook movements

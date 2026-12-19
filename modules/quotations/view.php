@@ -5,18 +5,23 @@ require_once __DIR__ . '/../../includes/helpers.php';
 
 use App\Core\Auth;
 use App\Core\Flash;
+use App\Core\TenantScope;
 use App\Services\QuotationService;
 
 Auth::requirePermission($pdo, 'quotations.manage');
+$tenantId = TenantScope::id($pdo);
 
-$id = (int)($_GET['id'] ?? 0);
+$id = (int)($_GET['id'] ?? $_POST['id'] ?? 0);
 $quote = QuotationService::getWithItems($pdo, $id);
-if (!$quote) { die('Quotation not found.'); }
+if (!$quote || (int)($quote['tenant_id'] ?? 1) !== $tenantId) {
+    http_response_code(404);
+    exit('Quotation not found.');
+}
 
-if (isset($_GET['set_status'])) {
-    $st = $_GET['set_status'];
+if (is_post() && isset($_POST['set_status'])) {
+    $st = (string)$_POST['set_status'];
     if (in_array($st, ['sent', 'accepted', 'expired'], true) && $quote['status'] !== 'converted') {
-        $pdo->prepare("UPDATE quotations SET status = ? WHERE id = ?")->execute([$st, $id]);
+        $pdo->prepare("UPDATE quotations SET status = ? WHERE id = ? AND tenant_id = ?")->execute([$st, $id, $tenantId]);
         Flash::set('success', 'Quotation status updated to ' . ucfirst($st) . '.');
         redirect('view.php?id=' . $id);
     }
@@ -62,7 +67,7 @@ include __DIR__ . '/../../includes/navbar.php';
     <div class="page-head__actions">
         <button type="button" class="btn btn-dark btn-sm" onclick="window.print()">Print / Save PDF</button>
         <?php if ($quote['status'] !== 'converted'): ?>
-        <a href="?id=<?= $id ?>&set_status=accepted" class="btn btn-outline-secondary btn-sm">Mark Accepted</a>
+        <?= post_action_btn('view.php?id=' . $id, ['id' => $id, 'set_status' => 'accepted'], 'Mark Accepted', 'btn btn-outline-secondary btn-sm') ?>
         <a href="<?= BASE_URL ?>/modules/sales/pos.php?quote_id=<?= $id ?>" class="btn btn-primary btn-sm">Convert to Sale in POS</a>
         <?php elseif (!empty($quote['converted_sale_id'])): ?>
         <a href="<?= BASE_URL ?>/modules/sales/receipt.php?sale_id=<?= (int)$quote['converted_sale_id'] ?>" class="btn btn-success btn-sm">View Converted Sale</a>

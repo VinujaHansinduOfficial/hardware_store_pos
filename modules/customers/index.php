@@ -3,8 +3,16 @@ require_once __DIR__ . '/../../config/config.php';
 require_once __DIR__ . '/../../config/database.php';
 require_once __DIR__ . '/../../includes/helpers.php';
 
+use App\Core\Auth;
+use App\Core\TenantScope;
+
+Auth::requirePermission($pdo, 'customers.manage');
+$tenantId = TenantScope::id($pdo);
+
 $pageTitle = page_title('Customers');
-$rows = $pdo->query("SELECT * FROM customers ORDER BY id DESC")->fetchAll();
+$stmt = $pdo->prepare("SELECT * FROM customers WHERE tenant_id = ? ORDER BY id DESC");
+$stmt->execute([$tenantId]);
+$rows = $stmt->fetchAll();
 $totalCount = count($rows);
 
 include __DIR__ . '/../../includes/header.php';
@@ -76,7 +84,7 @@ include __DIR__ . '/../../includes/navbar.php';
                         <div class="module-actions">
                             <a class="btn btn-sm btn-outline-secondary" href="history.php?id=<?= (int)$row['id'] ?>">Ledger</a>
                             <a class="btn btn-sm btn-warning" href="edit.php?id=<?= (int)$row['id'] ?>">Edit</a>
-                            <a class="btn btn-sm btn-secondary" href="deactivate.php?id=<?= (int)$row['id'] ?>">Toggle</a>
+                            <?= post_action_btn('deactivate.php', ['id' => (int)$row['id']], 'Toggle', 'btn btn-sm btn-secondary') ?>
                         </div>
                     </td>
                 </tr>

@@ -4,42 +4,70 @@ require_once __DIR__ . '/../../config/database.php';
 require_once __DIR__ . '/../../includes/helpers.php';
 
 use App\Core\Auth;
+use App\Core\TenantScope;
 use App\Services\PricingService;
 use App\Services\QuotationService;
+use App\Services\SaleService;
 use App\Services\UnitService;
 use App\Services\WarehouseService;
 
 Auth::requirePermission($pdo, 'pos.access');
-
+$tenantId       = TenantScope::id($pdo);
 $activeBranchId = Auth::activeBranchId($pdo);
 $defaultWhId    = WarehouseService::getDefaultWarehouseId($pdo, $activeBranchId);
+$storeTaxRate   = SaleService::getStoreTaxRate($pdo, $tenantId);
+$maxDiscPct     = Auth::maxDiscountPercent($pdo);
 
-$warehouses = $pdo->query("
+$whStmt = $pdo->prepare("
     SELECT w.id, w.name, b.name AS branch_name
     FROM warehouses w
     JOIN branches b ON b.id = w.branch_id
-    WHERE w.is_active = 1
-    ORDER BY (w.id = {$defaultWhId}) DESC, w.name ASC
-")->fetchAll();
+    WHERE w.is_active = 1 AND w.tenant_id = ?
+    ORDER BY (w.id = ?) DESC, w.name ASC
+");
+$whStmt->execute([$tenantId, $defaultWhId]);
+$warehouses = $whStmt->fetchAll();
 
-$products = $pdo->query("
+$pStmt = $pdo->prepare("
     SELECT p.id, p.name, p.sku, p.barcode, p.category_id, p.unit_id,
            p.selling_price, p.wholesale_price, p.wholesale_min_qty,
-           p.stock_qty, p.reorder_level,
+           p.stock_qty, p.reorder_level, p.tax_rate,
            COALESCE(u.short_name, 'pcs') AS unit_short
     FROM products p
     LEFT JOIN units u ON u.id = p.unit_id
-    WHERE p.is_active = 1
+    WHERE p.is_active = 1 AND p.tenant_id = ?
     ORDER BY p.name ASC
-")->fetchAll();
+");
+$pStmt->execute([$tenantId]);
+$products = $pStmt->fetchAll();
 
-$categories      = $pdo->query("SELECT id, name FROM categories WHERE is_active = 1 ORDER BY name")->fetchAll();
-$customers       = $pdo->query("SELECT id, name, customer_type, company_name, phone, outstanding_balance, credit_limit, contractor_discount_pct FROM customers WHERE is_active = 1 ORDER BY name")->fetchAll();
-$projects        = $pdo->query("SELECT id, customer_id, project_name FROM contractor_projects WHERE status = 'active' ORDER BY project_name ASC")->fetchAll();
-$productUnitsMap = UnitService::getAllProductUnitsMap($pdo);
-$bulkRulesMap    = PricingService::getAllBulkRulesMap($pdo);
-$variantsMap     = PricingService::getAllVariantsMap($pdo);
-$heldCount       = get_count($pdo, 'held_bills');
+$cStmt = $pdo->prepare("SELECT id, name FROM categories WHERE is_active = 1 AND tenant_id = ? ORDER BY name");
+$cStmt->execute([$tenantId]);
+$categories = $cStmt->fetchAll();
+
+$cuStmt = $pdo->prepare("SELECT id, name, customer_type, company_name, phone, outstanding_balance, credit_limit, contractor_discount_pct FROM customers WHERE is_active = 1 AND tenant_id = ? ORDER BY name");
+$cuStmt->execute([$tenantId]);
+$customers = $cuStmt->fetchAll();
+
+$prStmt = $pdo->prepare("SELECT cp.id, cp.customer_id, cp.project_name FROM contractor_projects cp JOIN customers c ON c.id = cp.customer_id WHERE cp.status = 'active' AND c.tenant_id = ? ORDER BY cp.project_name ASC");
+$prStmt->execute([$tenantId]);
+$projects = $prStmt->fetchAll();
+
+$productUnitsMap = UnitService::getAllProductUnitsMap($pdo, $tenantId);
+$bulkRulesMap    = PricingService::getAllBulkRulesMap($pdo, $tenantId);
+$variantsMap     = PricingService::getAllVariantsMap($pdo, $tenantId);
+
+$hcStmt = $pdo->prepare("SELECT COUNT(*) FROM held_bills WHERE tenant_id = ?");
+$hcStmt->execute([$tenantId]);
+$heldCount = (int)$hcStmt->fetchColumn();
+
+// Check open cashier shift
+$openShift = null;
+try {
+    $osStmt = $pdo->prepare("SELECT id, opening_float, opened_at FROM shifts WHERE tenant_id = ? AND user_id = ? AND status = 'open' ORDER BY id DESC LIMIT 1");
+    $osStmt->execute([$tenantId, Auth::id()]);
+    $openShift = $osStmt->fetch() ?: null;
+} catch (\Throwable $e) {}
 
 // Resume held bill OR convert quotation OR preselect contractor/project
 $resumedBill = null;
@@ -49,8 +77,8 @@ $preCustId   = (int)($_GET['customer_id'] ?? 0);
 $preProjId   = (int)($_GET['project_id'] ?? 0);
 
 if ($resumeId > 0) {
-    $hStmt = $pdo->prepare("SELECT * FROM held_bills WHERE id = ?");
-    $hStmt->execute([$resumeId]);
+    $hStmt = $pdo->prepare("SELECT * FROM held_bills WHERE id = ? AND tenant_id = ?");
+    $hStmt->execute([$resumeId, $tenantId]);
     $hb = $hStmt->fetch();
     if ($hb) $resumedBill = json_decode($hb['bill_data'], true);
 } elseif ($quoteId > 0) {
@@ -216,6 +244,15 @@ include __DIR__ . '/../../includes/navbar.php';
 .total-row.grand .tv { font-family: var(--font-display); font-size: 1.38rem; font-weight: 800; color: var(--primary); }
 .change-banner { margin-block-start: 8px; padding: 8px 12px; border-radius: var(--radius-sm); display: flex; justify-content: space-between; font-family: var(--font-mono); font-size: 0.84rem; font-weight: 700; }
 
+.quick-cash-row { display: flex; gap: 5px; flex-wrap: wrap; margin-top: 6px; }
+.quick-cash-btn { flex: 1; min-width: 52px; padding: 4px 6px; border: 1px solid var(--border); border-radius: var(--radius-sm); background: var(--surface-subtle); font-family: var(--font-mono); font-size: 0.72rem; font-weight: 700; color: var(--ink); cursor: pointer; }
+.quick-cash-btn:hover { border-color: var(--primary); background: var(--primary-light); color: var(--primary-dark); }
+
+.split-box { background: var(--surface-subtle); border: 1.5px solid var(--border); border-radius: var(--radius); padding: 10px 11px; display: flex; flex-direction: column; gap: 8px; }
+.split-row { display: grid; grid-template-columns: 112px minmax(0, 1fr) 76px 26px; gap: 6px; align-items: center; }
+.split-row select, .split-row input { height: 32px; font-size: 0.8rem; padding: 4px 7px; }
+.split-status { display: flex; justify-content: space-between; font-family: var(--font-mono); font-size: 0.78rem; font-weight: 700; padding-top: 6px; border-top: 1px dashed var(--border); }
+
 dialog.pos-dialog { margin: auto; padding: 0; border: 1px solid var(--border); border-radius: var(--radius-lg); box-shadow: var(--shadow-lg); max-inline-size: min(480px, 94dvw); width: 100%; background: var(--surface); }
 dialog.pos-dialog::backdrop { background: rgba(10, 12, 18, 0.55); backdrop-filter: blur(2px); }
 .scanner-video { width: 100%; border-radius: var(--radius-sm); background: #000; aspect-ratio: 4/3; object-fit: cover; }
@@ -232,7 +269,7 @@ dialog.pos-dialog::backdrop { background: rgba(10, 12, 18, 0.55); backdrop-filte
 <div class="page-head">
     <div>
         <h1 class="page-head__title">Point of Sale</h1>
-        <p class="page-head__sub">Retail &amp; Wholesale billing &middot; Barcode, Variants &amp; Bulk Tiers active &middot; Press <kbd>/</kbd> to search</p>
+        <p class="page-head__sub">Retail, Wholesale &amp; Split-Tender billing &middot; <kbd>F2</kbd> Scan &middot; <kbd>F4</kbd> Hold &middot; <kbd>F8</kbd> Split Pay &middot; <kbd>F9</kbd> Complete</p>
     </div>
     <div class="page-head__actions">
         <span data-offline-pill class="status-badge status-badge--success" style="cursor:pointer;" onclick="window.HwPosOffline && window.HwPosOffline.syncNow(BASE_URL)" title="Connectivity & Offline Sync status">ONLINE</span>
@@ -240,6 +277,7 @@ dialog.pos-dialog::backdrop { background: rgba(10, 12, 18, 0.55); backdrop-filte
             <button type="button" class="tier-btn active" id="btnRetail" onclick="setPriceTier('retail')">Retail</button>
             <button type="button" class="tier-btn" id="btnWholesale" onclick="setPriceTier('wholesale')">Wholesale</button>
         </div>
+        <a href="shifts.php" class="btn btn-outline-secondary btn-sm"><?= $openShift ? 'Shift Open' : 'Open Shift' ?></a>
         <a href="refund_return.php" class="btn btn-outline-secondary btn-sm">Returns</a>
         <a href="suspended_bills.php" class="btn btn-outline-secondary btn-sm">Held<?= $heldCount > 0 ? " ({$heldCount})" : '' ?></a>
         <a href="<?= BASE_URL ?>/modules/quotations/index.php" class="btn btn-outline-secondary btn-sm">Quotes</a>
@@ -427,14 +465,30 @@ dialog.pos-dialog::backdrop { background: rgba(10, 12, 18, 0.55); backdrop-filte
                     </div>
                 </div>
 
-                <!-- Payment Method -->
+                <!-- Payment Method (Single or Split Tender) -->
                 <div>
-                    <span class="bill-section-title">Payment Method</span>
-                    <div class="pay-methods">
+                    <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px;">
+                        <span class="bill-section-title" style="margin:0;">Payment Method</span>
+                        <button type="button" id="splitToggleBtn" class="btn btn-sm btn-outline-secondary" style="height:26px;padding:0 9px;font-size:0.74rem;" onclick="toggleSplitMode()">Split Payment (F8)</button>
+                    </div>
+                    <div class="pay-methods" id="singlePayMethods">
                         <button type="button" class="pay-pill selected" data-method="Cash" onclick="selectPayment(this)">Cash</button>
                         <button type="button" class="pay-pill" data-method="Card" onclick="selectPayment(this)">Card</button>
                         <button type="button" class="pay-pill" data-method="Bank Transfer" onclick="selectPayment(this)">Bank Transfer</button>
                         <button type="button" class="pay-pill" data-method="Cheque" onclick="selectPayment(this)">Cheque</button>
+                    </div>
+
+                    <!-- Multi-tender Split Payment Builder -->
+                    <div id="splitPayPanel" class="split-box" style="display:none;">
+                        <div id="splitRows"></div>
+                        <div style="display:flex;gap:6px;">
+                            <button type="button" class="btn btn-sm btn-secondary" style="flex:1;height:28px;font-size:0.75rem;" onclick="addSplitRow()">+ Add Tender</button>
+                            <button type="button" class="btn btn-sm btn-outline-secondary" style="height:28px;font-size:0.75rem;" onclick="fillSplitRemainder()">Fill Remainder</button>
+                        </div>
+                        <div class="split-status" id="splitStatusRow">
+                            <span>Allocated: <span id="splitAlloc"><?= CURRENCY ?> 0.00</span></span>
+                            <span id="splitRemainLabel">Remaining: <?= CURRENCY ?> 0.00</span>
+                        </div>
                     </div>
                 </div>
 
@@ -447,13 +501,25 @@ dialog.pos-dialog::backdrop { background: rgba(10, 12, 18, 0.55); backdrop-filte
                             <input type="number" id="billDiscount" class="form-control" value="0" min="0" step="0.01" oninput="recalc()">
                         </div>
                     </div>
-                    <div>
+                    <div id="cashTenderedWrap">
                         <label for="cashTendered" class="bill-section-title">Cash Received</label>
                         <div class="currency-input-wrap">
                             <span class="currency-symbol"><?= CURRENCY ?></span>
                             <input type="number" id="cashTendered" class="form-control" value="" min="0" step="0.01" placeholder="0.00" oninput="recalc()">
                         </div>
+                        <div class="quick-cash-row">
+                            <button type="button" class="quick-cash-btn" onclick="quickCash('exact')">Exact</button>
+                            <button type="button" class="quick-cash-btn" onclick="quickCash(500)">+500</button>
+                            <button type="button" class="quick-cash-btn" onclick="quickCash(1000)">+1k</button>
+                            <button type="button" class="quick-cash-btn" onclick="quickCash(5000)">+5k</button>
+                        </div>
                     </div>
+                </div>
+
+                <!-- Manager Override PIN (shown automatically if discount exceeds role cap) -->
+                <div id="managerPinWrap" style="display:none;background:var(--warning-bg);border:1px solid var(--warning-border);border-radius:var(--radius-sm);padding:10px 12px;">
+                    <label for="posManagerPin" class="bill-section-title" style="color:#854d0e;">Manager PIN Required (Discount &gt; <?= (int)$maxDiscPct ?>%)</label>
+                    <input type="password" id="posManagerPin" class="form-control mono" inputmode="numeric" maxlength="10" placeholder="Enter 4-6 digit Manager PIN" autocomplete="off">
                 </div>
 
                 <!-- Totals -->
@@ -461,6 +527,7 @@ dialog.pos-dialog::backdrop { background: rgba(10, 12, 18, 0.55); backdrop-filte
                     <div class="total-row"><span class="tl">Subtotal</span><span class="tv" id="tSubtotal"><?= CURRENCY ?> 0.00</span></div>
                     <div class="total-row"><span class="tl">Item Discounts</span><span class="tv discount" id="tItemDiscount">− <?= CURRENCY ?> 0.00</span></div>
                     <div class="total-row"><span class="tl">Bill Discount</span><span class="tv discount" id="tBillDiscount">− <?= CURRENCY ?> 0.00</span></div>
+                    <div class="total-row" id="taxRow" style="<?= $storeTaxRate > 0 ? '' : 'display:none;' ?>"><span class="tl">VAT / Tax (<?= format_qty($storeTaxRate) ?>%)</span><span class="tv" id="tTax"><?= CURRENCY ?> 0.00</span></div>
                     <div class="total-row grand"><span class="tl">Grand Total</span><span class="tv" id="tGrand"><?= CURRENCY ?> 0.00</span></div>
                     <div class="change-banner" id="changeBanner" style="display:none;">
                         <span>Change Due</span>
@@ -500,6 +567,7 @@ dialog.pos-dialog::backdrop { background: rgba(10, 12, 18, 0.55); backdrop-filte
 
 <!-- Hidden Sale Submission Form -->
 <form id="saleForm" method="POST" action="<?= BASE_URL ?>/ajax/sales_ajax.php" style="display:none;">
+    <?= csrf_field() ?>
     <input type="hidden" name="customer_id" id="fCustomerId" value="0">
     <input type="hidden" name="payment_method" id="fPaymentMethod" value="Cash">
     <input type="hidden" name="price_tier" id="fPriceTier" value="retail">
@@ -508,14 +576,18 @@ dialog.pos-dialog::backdrop { background: rgba(10, 12, 18, 0.55); backdrop-filte
     <input type="hidden" name="bill_discount" id="fBillDiscount" value="0">
     <input type="hidden" name="is_outstanding" id="fIsOutstanding" value="0">
     <input type="hidden" name="amount_tendered" id="fAmountTendered" value="">
+    <input type="hidden" name="manager_pin" id="fManagerPin" value="">
+    <input type="hidden" name="payments_json" id="fPaymentsJson" value="[]">
     <input type="hidden" name="held_bill_id" id="fHeldBillId" value="<?= ($resumedBill && $resumeId > 0) ? $resumeId : 0 ?>">
     <input type="hidden" name="quotation_id" id="fQuotationId" value="<?= ($resumedBill && $quoteId > 0) ? $quoteId : 0 ?>">
     <input type="hidden" name="items_json" id="fItemsJson" value="[]">
 </form>
 
 <script>
-const CURR          = <?= json_encode(CURRENCY) ?>;
-const BASE_URL      = <?= json_encode(BASE_URL) ?>;
+const CURR           = <?= json_encode(CURRENCY) ?>;
+const BASE_URL       = <?= json_encode(BASE_URL) ?>;
+const STORE_TAX_RATE = <?= json_encode((float)$storeTaxRate) ?>;
+const MAX_DISC_PCT   = <?= json_encode((float)$maxDiscPct) ?>;
 const PRODUCT_UNITS = <?= json_encode($productUnitsMap) ?>;
 const BULK_RULES    = <?= json_encode($bulkRulesMap) ?>;
 const VARIANTS_MAP  = <?= json_encode($variantsMap) ?>;
@@ -920,26 +992,56 @@ function recalc() {
     const subtotal = orderItems.reduce((s, i) => s + i.price * i.qty, 0);
     const itemDisc = orderItems.reduce((s, i) => s + i.itemDiscount, 0);
     const billDisc = Math.max(0, parseFloat(document.getElementById('billDiscount').value) || 0);
-    const grand    = Math.max(0, subtotal - itemDisc - billDisc);
+    const taxable  = Math.max(0, subtotal - itemDisc - billDisc);
+    const taxAmt   = STORE_TAX_RATE > 0 ? Math.round(taxable * (STORE_TAX_RATE / 100) * 100) / 100 : 0;
+    const grand    = taxable + taxAmt;
 
     document.getElementById('tSubtotal').textContent     = CURR + ' ' + fmt(subtotal);
     document.getElementById('tItemDiscount').textContent = '− ' + CURR + ' ' + fmt(itemDisc);
     document.getElementById('tBillDiscount').textContent = '− ' + CURR + ' ' + fmt(billDisc);
+    const tTaxEl = document.getElementById('tTax');
+    if (tTaxEl) tTaxEl.textContent = CURR + ' ' + fmt(taxAmt);
     document.getElementById('tGrand').textContent        = CURR + ' ' + fmt(grand);
 
-    const tenderedVal = document.getElementById('cashTendered').value;
-    const banner = document.getElementById('changeBanner');
-    if (tenderedVal !== '' && !isOutstanding && grand > 0) {
-        const diff = (parseFloat(tenderedVal) || 0) - grand;
-        banner.style.display = 'flex';
-        document.getElementById('tChange').textContent = diff >= 0 ? CURR + ' ' + fmt(diff) : 'Short ' + CURR + ' ' + fmt(Math.abs(diff));
-        banner.style.background = diff >= 0 ? 'var(--success-bg)' : 'var(--danger-bg)';
-        banner.style.borderColor = diff >= 0 ? 'var(--success-border)' : 'var(--danger-border)';
-        banner.style.color = diff >= 0 ? '#106039' : '#9e241b';
+    const discPct = subtotal > 0 ? ((itemDisc + billDisc) / subtotal) * 100 : 0;
+    const pinWrap = document.getElementById('managerPinWrap');
+    if (pinWrap) pinWrap.style.display = (discPct > MAX_DISC_PCT + 0.01) ? 'block' : 'none';
+
+    currentGrandTotal = grand;
+    let canSubmit = orderItems.length > 0;
+
+    if (splitMode) {
+        const alloc = splitLegs.reduce((s, l) => s + (parseFloat(l.amount) || 0), 0);
+        const diff  = alloc - grand;
+        document.getElementById('splitAlloc').textContent = CURR + ' ' + fmt(alloc);
+        const remEl = document.getElementById('splitRemainLabel');
+        if (diff < -0.009) {
+            remEl.textContent = 'Short: ' + CURR + ' ' + fmt(Math.abs(diff));
+            remEl.style.color = 'var(--danger)';
+            canSubmit = false;
+        } else if (diff > 0.009) {
+            remEl.textContent = 'Change: ' + CURR + ' ' + fmt(diff);
+            remEl.style.color = 'var(--success)';
+        } else {
+            remEl.textContent = 'Balanced ✓';
+            remEl.style.color = 'var(--success)';
+        }
+        document.getElementById('changeBanner').style.display = 'none';
     } else {
-        banner.style.display = 'none';
+        const tenderedVal = document.getElementById('cashTendered').value;
+        const banner = document.getElementById('changeBanner');
+        if (tenderedVal !== '' && !isOutstanding && grand > 0) {
+            const diff = (parseFloat(tenderedVal) || 0) - grand;
+            banner.style.display = 'flex';
+            document.getElementById('tChange').textContent = diff >= 0 ? CURR + ' ' + fmt(diff) : 'Short ' + CURR + ' ' + fmt(Math.abs(diff));
+            banner.style.background = diff >= 0 ? 'var(--success-bg)' : 'var(--danger-bg)';
+            banner.style.borderColor = diff >= 0 ? 'var(--success-border)' : 'var(--danger-border)';
+            banner.style.color = diff >= 0 ? '#106039' : '#9e241b';
+        } else {
+            banner.style.display = 'none';
+        }
     }
-    document.getElementById('saveSaleBtn').disabled = orderItems.length === 0;
+    document.getElementById('saveSaleBtn').disabled = !canSubmit;
 }
 
 // ── Customer & Contractor Project Selection ─────────────
@@ -1007,6 +1109,7 @@ function applyCustomer(cust, preProjectId = 0) {
     } else {
         setPriceTier('retail');
     }
+    if (splitMode) renderSplitRows();
 }
 
 function clearCustomer() {
@@ -1016,6 +1119,7 @@ function clearCustomer() {
     document.getElementById('projectWrap').style.display = 'none';
     isOutstanding = false;
     setPriceTier('retail');
+    if (splitMode) renderSplitRows();
 }
 
 function toggleOutstanding() {
@@ -1030,6 +1134,111 @@ function toggleOutstanding() {
     }
     recalc();
 }
+
+let currentGrandTotal = 0;
+let splitMode = false;
+let splitLegs = [];
+
+function quickCash(mode) {
+    const inp = document.getElementById('cashTendered');
+    if (mode === 'exact') {
+        inp.value = currentGrandTotal.toFixed(2);
+    } else {
+        const cur = parseFloat(inp.value) || 0;
+        inp.value = (cur + mode).toFixed(2);
+    }
+    recalc();
+}
+
+function toggleSplitMode() {
+    splitMode = !splitMode;
+    document.getElementById('singlePayMethods').style.display = splitMode ? 'none' : '';
+    document.getElementById('splitPayPanel').style.display = splitMode ? 'flex' : 'none';
+    document.getElementById('cashTenderedWrap').style.opacity = splitMode ? '0.45' : '1';
+    const btn = document.getElementById('splitToggleBtn');
+    btn.classList.toggle('btn-dark', splitMode);
+    btn.classList.toggle('btn-outline-secondary', !splitMode);
+    btn.textContent = splitMode ? 'Single Tender (F8)' : 'Split Payment (F8)';
+
+    if (splitMode) {
+        isOutstanding = false;
+        const cb = document.getElementById('isOutstanding');
+        if (cb) cb.checked = false;
+        document.getElementById('outstandingToggle').classList.remove('active');
+        if (splitLegs.length < 2) {
+            const half = Math.round((currentGrandTotal / 2) * 100) / 100;
+            const rest = Math.max(0, Math.round((currentGrandTotal - half) * 100) / 100);
+            splitLegs = [
+                { method: 'Cash', amount: half > 0 ? half : '', reference: '' },
+                { method: 'Card', amount: rest > 0 ? rest : '', reference: '' }
+            ];
+        }
+        renderSplitRows();
+    }
+    recalc();
+}
+
+function addSplitRow(method = 'Bank Transfer') {
+    splitLegs.push({ method, amount: '', reference: '' });
+    renderSplitRows();
+    recalc();
+}
+
+function removeSplitRow(idx) {
+    if (splitLegs.length <= 1) return;
+    splitLegs.splice(idx, 1);
+    renderSplitRows();
+    recalc();
+}
+
+function fillSplitRemainder() {
+    if (!splitLegs.length) return;
+    const lastIdx = splitLegs.length - 1;
+    const prior = splitLegs.slice(0, lastIdx).reduce((s, l) => s + (parseFloat(l.amount) || 0), 0);
+    const rem = Math.max(0, Math.round((currentGrandTotal - prior) * 100) / 100);
+    splitLegs[lastIdx].amount = rem.toFixed(2);
+    renderSplitRows();
+    recalc();
+}
+
+function renderSplitRows() {
+    const wrap = document.getElementById('splitRows');
+    const methods = ['Cash', 'Card', 'Bank Transfer', 'Cheque'];
+    if (selectedCust && selectedCust.id > 0) methods.push('Outstanding');
+    wrap.innerHTML = splitLegs.map((leg, idx) => {
+        if (leg.method === 'Outstanding' && (!selectedCust || selectedCust.id <= 0)) {
+            leg.method = 'Cash';
+        }
+        const opts = methods.map(m =>
+            `<option value="${m}" ${leg.method === m ? 'selected' : ''}>${m === 'Outstanding' ? 'Credit / Acct' : m}</option>`
+        ).join('');
+        return `<div class="split-row">
+            <select class="form-select" onchange="splitLegs[${idx}].method=this.value;recalc()">${opts}</select>
+            <input type="number" class="form-control mono" min="0" step="0.01" placeholder="Amount" value="${leg.amount}" oninput="splitLegs[${idx}].amount=this.value;recalc()">
+            <input type="text" class="form-control mono" placeholder="Ref #" value="${escHtml(leg.reference || '')}" oninput="splitLegs[${idx}].reference=this.value">
+            <button type="button" class="remove-btn" onclick="removeSplitRow(${idx})" title="Remove">✕</button>
+        </div>`;
+    }).join('');
+}
+
+// POS Hardware Keyboard Shortcuts (F2 Scan, F4 Hold, F8 Split, F9 Complete)
+document.addEventListener('keydown', (e) => {
+    if (e.key === 'F2') {
+        e.preventDefault();
+        const bc = document.getElementById('barcodeInput') || document.getElementById('productSearch');
+        if (bc) { bc.focus(); bc.select(); }
+    } else if (e.key === 'F4') {
+        e.preventDefault();
+        holdBill();
+    } else if (e.key === 'F8') {
+        e.preventDefault();
+        toggleSplitMode();
+    } else if (e.key === 'F9') {
+        e.preventDefault();
+        const btn = document.getElementById('saveSaleBtn');
+        if (btn && !btn.disabled) submitSale();
+    }
+});
 
 function selectPayment(btn) {
     if (isOutstanding) return;
@@ -1052,34 +1261,49 @@ function submitSale() {
         line_total:    lineTotal(i)
     }));
 
+    const serializedPayments = splitMode
+        ? splitLegs
+            .map(l => ({ method: l.method, amount: parseFloat(l.amount) || 0, reference: (l.reference || '').trim() }))
+            .filter(l => l.amount > 0)
+        : [];
+
+    if (splitMode && serializedPayments.length === 0) {
+        window.showToast('Enter at least one split payment amount.', 'warning');
+        return;
+    }
+
     // Offline POS fallback: queue locally with UUID and sync automatically when online
     if (!navigator.onLine && window.HwPosOffline) {
         const entry = window.HwPosOffline.enqueueSale({
             customer_id:    selectedCust.id,
-            payment_method: isOutstanding ? 'Outstanding' : paymentMethod,
+            payment_method: splitMode ? 'Split' : (isOutstanding ? 'Outstanding' : paymentMethod),
             price_tier:     priceTier,
             warehouse_id:   parseInt(document.getElementById('posWh').value, 10) || 0,
             project_id:     parseInt(document.getElementById('posProject')?.value, 10) || 0,
             bill_discount:  parseFloat(document.getElementById('billDiscount').value) || 0,
-            is_outstanding: isOutstanding ? 1 : 0,
+            is_outstanding: (!splitMode && isOutstanding) ? 1 : 0,
+            payments:       serializedPayments,
             items:          serializedItems
         });
         orderItems = []; renderOrder(); clearCustomer();
         document.getElementById('billDiscount').value = 0;
         document.getElementById('cashTendered').value = '';
+        if (splitMode) toggleSplitMode();
         recalc();
         window.showToast(`Offline sale queued (${entry.client_tx_uuid.slice(0,8)}). Will sync automatically when online!`, 'warning', 5000);
         return;
     }
 
     document.getElementById('fCustomerId').value     = selectedCust.id;
-    document.getElementById('fPaymentMethod').value  = isOutstanding ? 'Outstanding' : paymentMethod;
+    document.getElementById('fPaymentMethod').value  = splitMode ? 'Split' : (isOutstanding ? 'Outstanding' : paymentMethod);
     document.getElementById('fPriceTier').value      = priceTier;
     document.getElementById('fWarehouseId').value    = document.getElementById('posWh').value || 0;
     document.getElementById('fProjectId').value      = document.getElementById('posProject')?.value || 0;
     document.getElementById('fBillDiscount').value   = document.getElementById('billDiscount').value || 0;
-    document.getElementById('fIsOutstanding').value  = isOutstanding ? 1 : 0;
-    document.getElementById('fAmountTendered').value = document.getElementById('cashTendered').value;
+    document.getElementById('fIsOutstanding').value  = (!splitMode && isOutstanding) ? 1 : 0;
+    document.getElementById('fAmountTendered').value = splitMode ? '' : document.getElementById('cashTendered').value;
+    document.getElementById('fManagerPin').value     = document.getElementById('posManagerPin')?.value || '';
+    document.getElementById('fPaymentsJson').value   = JSON.stringify(serializedPayments);
     document.getElementById('fItemsJson').value      = JSON.stringify(serializedItems);
     const btn = document.getElementById('saveSaleBtn');
     btn.disabled = true; btn.textContent = 'Saving Sale…';

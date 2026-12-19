@@ -91,8 +91,9 @@ if (is_post()) {
             Flash::set('success', "Product '{$name}' created. You can configure extra selling unit conversions on the Edit screen.");
             redirect('edit.php?id=' . $newId);
         } catch (Throwable $e) {
-            $pdo->rollBack();
-            $errors[] = 'Database error: ' . $e->getMessage();
+            if ($pdo->inTransaction()) $pdo->rollBack();
+            \App\Core\ErrorHandler::log('PRODUCT_ADD_ERR', $e->getMessage());
+            $errors[] = 'Unable to save product. Please verify fields and try again.';
         }
     }
 }

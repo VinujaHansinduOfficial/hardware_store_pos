@@ -5,29 +5,35 @@ require_once __DIR__ . '/../../includes/helpers.php';
 
 use App\Core\Auth;
 use App\Core\Flash;
+use App\Core\TenantScope;
+use App\Services\AuditService;
 
 Auth::requirePermission($pdo, 'users.manage');
+$tenantId = TenantScope::id($pdo);
 
 $id = (int)($_GET['id'] ?? 0);
-$stmt = $pdo->prepare("SELECT * FROM users WHERE id = ?");
-$stmt->execute([$id]);
-$row = $stmt->fetch();
-if (!$row) { die('User not found.'); }
+$row = TenantScope::find($pdo, 'users', $id, $tenantId);
+if (!$row) {
+    http_response_code(404);
+    exit('User not found.');
+}
 
 $roles = $pdo->query("SELECT * FROM roles ORDER BY id ASC")->fetchAll();
 $errors = [];
 
 if (is_post()) {
-    $fullName = trim($_POST['full_name'] ?? '');
-    $username = trim($_POST['username'] ?? '');
-    $email    = trim($_POST['email'] ?? '');
-    $roleId   = (int)($_POST['role_id'] ?? 0);
-    $password = (string)($_POST['password'] ?? '');
+    $fullName   = trim($_POST['full_name'] ?? '');
+    $username   = trim($_POST['username'] ?? '');
+    $email      = trim($_POST['email'] ?? '');
+    $roleId     = (int)($_POST['role_id'] ?? 0);
+    $password   = (string)($_POST['password'] ?? '');
+    $managerPin = trim((string)($_POST['manager_pin'] ?? ''));
 
     if ($fullName === '') $errors[] = 'Full name is required.';
     if ($username === '') $errors[] = 'Username is required.';
     if ($roleId <= 0) $errors[] = 'Role is required.';
-    if ($password !== '' && strlen($password) < 6) $errors[] = 'New password must be at least 6 characters.';
+    if ($password !== '' && strlen($password) < 8) $errors[] = 'New password must be at least 8 characters.';
+    if ($managerPin !== '' && !preg_match('/^\d{4,6}$/', $managerPin)) $errors[] = 'Manager PIN must be 4 to 6 digits.';
 
     if (empty($errors)) {
         $chk = $pdo->prepare("SELECT id FROM users WHERE username = ? AND id != ?");
@@ -35,13 +41,21 @@ if (is_post()) {
         if ($chk->fetch()) {
             $errors[] = 'Username already exists.';
         } else {
+            $fields = ['role_id=?', 'full_name=?', 'username=?', 'email=?'];
+            $params = [$roleId, $fullName, $username, $email ?: null];
             if ($password !== '') {
-                $pdo->prepare("UPDATE users SET role_id=?, full_name=?, username=?, email=?, password_hash=? WHERE id=?")
-                    ->execute([$roleId, $fullName, $username, $email ?: null, password_hash($password, PASSWORD_DEFAULT), $id]);
-            } else {
-                $pdo->prepare("UPDATE users SET role_id=?, full_name=?, username=?, email=? WHERE id=?")
-                    ->execute([$roleId, $fullName, $username, $email ?: null, $id]);
+                $fields[] = 'password_hash=?';
+                $params[] = password_hash($password, PASSWORD_DEFAULT);
             }
+            if ($managerPin !== '') {
+                $fields[] = 'manager_pin_hash=?';
+                $params[] = password_hash($managerPin, PASSWORD_DEFAULT);
+            }
+            $params[] = $id;
+            $params[] = $tenantId;
+            $pdo->prepare("UPDATE users SET " . implode(', ', $fields) . " WHERE id=? AND tenant_id=?")
+                ->execute($params);
+            AuditService::log($pdo, 'user.update', 'user', $id, ['role_id' => $roleId, 'pin_updated' => $managerPin !== '']);
             Flash::set('success', 'Staff account updated.');
             redirect('index.php');
         }
@@ -91,9 +105,14 @@ include __DIR__ . '/../../includes/navbar.php';
                     <?php endforeach; ?>
                 </select>
             </div>
-            <div class="span-2">
-                <label class="form-label" for="uPass">New Password (leave blank to keep current)</label>
-                <input id="uPass" type="password" name="password" class="form-control" minlength="6" placeholder="••••••••">
+            <div>
+                <label class="form-label" for="uPass">New Password (leave blank to keep)</label>
+                <input id="uPass" type="password" name="password" class="form-control" minlength="8" placeholder="••••••••">
+            </div>
+            <div>
+                <label class="form-label" for="uPin">Manager Override PIN (4-6 digits)</label>
+                <input id="uPin" type="password" name="manager_pin" class="form-control mono" inputmode="numeric" pattern="\d{4,6}" maxlength="6" placeholder="<?= !empty($row['manager_pin_hash']) ? '•••• (Configured)' : 'Optional for Admin/Manager' ?>">
+                <small class="form-hint">Authorizes POS voids, refunds &amp; discount overrides.</small>
             </div>
             <div class="span-2 form-actions">
                 <button type="submit" class="btn btn-primary">Update User</button>

@@ -3,19 +3,26 @@ require_once __DIR__ . '/../config/config.php';
 require_once __DIR__ . '/../config/database.php';
 require_once __DIR__ . '/../includes/helpers.php';
 
-$sale_id = (int)($_GET['sale_id'] ?? 0);
-if (!$sale_id) { die('No sale ID.'); }
+use App\Core\Auth;
+use App\Core\TenantScope;
+use App\Services\SaleService;
 
-// Fetch sale
+Auth::requireLogin();
+$tenantId = TenantScope::id($pdo);
+
+$sale_id = (int)($_GET['sale_id'] ?? 0);
+if (!$sale_id) { http_response_code(400); exit('No sale ID.'); }
+
+// Fetch sale (tenant-scoped)
 $stmt = $pdo->prepare("
     SELECT s.*, c.name AS customer_name, c.phone AS customer_phone
     FROM   sales s
     LEFT JOIN customers c ON c.id = s.customer_id
-    WHERE  s.id = ?
+    WHERE  s.id = ? AND s.tenant_id = ?
 ");
-$stmt->execute([$sale_id]);
+$stmt->execute([$sale_id, $tenantId]);
 $sale = $stmt->fetch();
-if (!$sale) { die('Sale not found.'); }
+if (!$sale) { http_response_code(404); exit('Sale not found.'); }
 
 // Fetch items
 $items = $pdo->prepare("
@@ -28,6 +35,7 @@ $items = $pdo->prepare("
 $items->execute([$sale_id]);
 $items = $items->fetchAll();
 
+$salePayments = SaleService::getPayments($pdo, $sale_id, $tenantId);
 $item_disc_total = array_sum(array_column($items, 'item_discount'));
 ?>
 <!DOCTYPE html>
@@ -37,9 +45,7 @@ $item_disc_total = array_sum(array_column($items, 'item_discount'));
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>Receipt #<?= str_pad($sale_id, 5, '0', STR_PAD_LEFT) ?> — <?= APP_NAME ?></title>
     <style>
-        @import url('https://fonts.googleapis.com/css2?family=Noto+Sans+Sinhala:wght@400;700&display=swap');
-
-        /* ── 80mm thermal receipt ── */
+        /* ── 80mm thermal receipt (offline-safe system font stack) ── */
         * { margin:0; padding:0; box-sizing:border-box; }
 
         body {
@@ -367,12 +373,36 @@ $item_disc_total = array_sum(array_column($items, 'item_discount'));
             <span class="ttv">- <?= number_format($sale['bill_discount'], 2) ?></span>
         </div>
         <?php endif; ?>
+        <?php if ((float)($sale['tax_amount'] ?? 0) > 0): ?>
+        <div class="th-total-row">
+            <span class="ttl">VAT (<?= format_qty($sale['tax_rate']) ?>%)</span>
+            <span class="ttv"><?= CURRENCY ?> <?= number_format((float)$sale['tax_amount'], 2) ?></span>
+        </div>
+        <?php endif; ?>
     </div>
 
     <div class="th-grand">
         <span>එකතුව</span>
         <span><?= CURRENCY ?> <?= number_format($sale['net_amount'], 2) ?></span>
     </div>
+
+    <?php if (count($salePayments) > 1 || (float)($sale['balance_due'] ?? 0) > 0): ?>
+    <hr class="th-divider">
+    <div class="th-totals">
+        <?php foreach ($salePayments as $sp): ?>
+        <div class="th-total-row">
+            <span class="ttl"><?= $sp['payment_method'] === 'Outstanding' ? 'Credit / Acct' : e($sp['payment_method']) ?><?= !empty($sp['reference_no']) ? ' (' . e($sp['reference_no']) . ')' : '' ?></span>
+            <span class="ttv"><?= CURRENCY ?> <?= number_format((float)$sp['amount'], 2) ?></span>
+        </div>
+        <?php endforeach; ?>
+        <?php if ((float)($sale['balance_due'] ?? 0) > 0): ?>
+        <div class="th-total-row" style="font-weight:bold;">
+            <span class="ttl">Balance Due</span>
+            <span class="ttv"><?= CURRENCY ?> <?= number_format((float)$sale['balance_due'], 2) ?></span>
+        </div>
+        <?php endif; ?>
+    </div>
+    <?php endif; ?>
 
     <!-- Footer -->
     <div class="th-footer">

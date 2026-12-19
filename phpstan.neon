@@ -1,0 +1,8 @@
+parameters:
+    level: 5
+    paths:
+        - app
+    bootstrapFiles:
+        - config/config.php
+    ignoreErrors:
+        - '#Undefined variable: \$pdo#'

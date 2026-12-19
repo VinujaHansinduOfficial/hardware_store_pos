@@ -5,44 +5,53 @@ require_once __DIR__ . '/../../includes/helpers.php';
 
 use App\Core\Auth;
 use App\Core\Flash;
+use App\Core\TenantScope;
+use App\Services\AuditService;
 
 Auth::requirePermission($pdo, 'products.manage');
+$tenantId = TenantScope::id($pdo);
 
 $id = (int)($_GET['id'] ?? 0);
-$stmt = $pdo->prepare("SELECT * FROM products WHERE id = ?");
-$stmt->execute([$id]);
-$row = $stmt->fetch();
+$row = TenantScope::find($pdo, 'products', $id, $tenantId);
 
-if (!$row) { die('Product not found.'); }
-
-// Handle deleting a unit conversion, bulk tier, or variant
-if (isset($_GET['del_unit'])) {
-    $pdo->prepare("DELETE FROM product_units WHERE id = ? AND product_id = ?")
-        ->execute([(int)$_GET['del_unit'], $id]);
-    Flash::set('success', 'Unit conversion removed.');
-    redirect('edit.php?id=' . $id);
-}
-if (isset($_GET['del_bulk'])) {
-    $pdo->prepare("DELETE FROM product_bulk_prices WHERE id = ? AND product_id = ?")
-        ->execute([(int)$_GET['del_bulk'], $id]);
-    Flash::set('success', 'Bulk pricing tier removed.');
-    redirect('edit.php?id=' . $id);
-}
-if (isset($_GET['del_variant'])) {
-    $pdo->prepare("DELETE FROM product_variants WHERE id = ? AND product_id = ?")
-        ->execute([(int)$_GET['del_variant'], $id]);
-    Flash::set('success', 'Product variant removed.');
-    redirect('edit.php?id=' . $id);
+if (!$row) {
+    http_response_code(404);
+    exit('Product not found.');
 }
 
-$categories    = $pdo->query("SELECT id, name FROM categories WHERE is_active = 1 ORDER BY name")->fetchAll();
-$subcategories = $pdo->query("SELECT id, category_id, name FROM subcategories WHERE is_active = 1 ORDER BY name")->fetchAll();
-$suppliers     = $pdo->query("SELECT id, name FROM suppliers WHERE is_active = 1 ORDER BY name")->fetchAll();
-$units         = $pdo->query("SELECT id, name, short_name FROM units WHERE is_active = 1 ORDER BY name")->fetchAll();
+$cStmt = $pdo->prepare("SELECT id, name FROM categories WHERE is_active = 1 AND tenant_id = ? ORDER BY name");
+$cStmt->execute([$tenantId]);
+$categories = $cStmt->fetchAll();
+
+$scStmt = $pdo->prepare("SELECT id, category_id, name FROM subcategories WHERE is_active = 1 AND tenant_id = ? ORDER BY name");
+$scStmt->execute([$tenantId]);
+$subcategories = $scStmt->fetchAll();
+
+$sStmt = $pdo->prepare("SELECT id, name FROM suppliers WHERE is_active = 1 AND tenant_id = ? ORDER BY name");
+$sStmt->execute([$tenantId]);
+$suppliers = $sStmt->fetchAll();
+
+$units = $pdo->query("SELECT id, name, short_name FROM units WHERE is_active = 1 ORDER BY name")->fetchAll();
 
 $errors = [];
 
 if (is_post()) {
+    $fa = $_POST['form_action'] ?? '';
+    if ($fa === 'del_unit') {
+        $pdo->prepare("DELETE FROM product_units WHERE id = ? AND product_id = ?")->execute([(int)($_POST['item_id'] ?? 0), $id]);
+        Flash::set('success', 'Unit conversion removed.');
+        redirect('edit.php?id=' . $id);
+    }
+    if ($fa === 'del_bulk') {
+        $pdo->prepare("DELETE FROM product_bulk_prices WHERE id = ? AND product_id = ?")->execute([(int)($_POST['item_id'] ?? 0), $id]);
+        Flash::set('success', 'Bulk pricing tier removed.');
+        redirect('edit.php?id=' . $id);
+    }
+    if ($fa === 'del_variant') {
+        $pdo->prepare("DELETE FROM product_variants WHERE id = ? AND product_id = ?")->execute([(int)($_POST['item_id'] ?? 0), $id]);
+        Flash::set('success', 'Product variant removed.');
+        redirect('edit.php?id=' . $id);
+    }
     // Form 2: Add/Update Unit Conversion
     if (($_POST['form_action'] ?? '') === 'add_unit') {
         $convUnitId = (int)($_POST['conv_unit_id'] ?? 0);
@@ -145,9 +154,17 @@ if (is_post()) {
     }
 
     if (empty($errors)) {
-        if ((float)$row['selling_price'] !== $selling_price) {
-            $pdo->prepare("INSERT INTO product_price_history (product_id, old_price, new_price) VALUES (?, ?, ?)")
-                ->execute([$id, $row['selling_price'], $selling_price]);
+        if ((float)$row['selling_price'] !== $selling_price || (float)($row['wholesale_price'] ?? 0) !== $wholesale_price) {
+            if ((float)$row['selling_price'] !== $selling_price) {
+                $pdo->prepare("INSERT INTO product_price_history (product_id, old_price, new_price) VALUES (?, ?, ?)")
+                    ->execute([$id, $row['selling_price'], $selling_price]);
+            }
+            AuditService::log($pdo, 'product.price_change', 'product', $id, [
+                'old_retail'    => (float)$row['selling_price'],
+                'new_retail'    => $selling_price,
+                'old_wholesale' => (float)($row['wholesale_price'] ?? 0),
+                'new_wholesale' => $wholesale_price,
+            ]);
         }
 
         $pdo->prepare("
@@ -377,7 +394,7 @@ include __DIR__ . '/../../includes/navbar.php';
                         <td class="cell-num cell-primary"><?= format_money($c['selling_price']) ?></td>
                         <td class="mono"><?= $c['barcode'] ? e($c['barcode']) : '—' ?></td>
                         <td style="text-align:end;">
-                            <a href="?id=<?= $id ?>&del_unit=<?= (int)$c['id'] ?>" class="btn btn-sm btn-danger" onclick="return confirm('Remove this unit conversion?')">Remove</a>
+                            <?= post_action_btn('edit.php?id=' . $id, ['form_action' => 'del_unit', 'item_id' => (int)$c['id']], 'Remove', 'btn btn-sm btn-danger', 'Remove this unit conversion?') ?>
                         </td>
                     </tr>
                     <?php endforeach; ?>
@@ -437,7 +454,7 @@ include __DIR__ . '/../../includes/navbar.php';
                         <td class="cell-num cell-primary">
                             <?= $bt['unit_price'] !== null ? format_money($bt['unit_price']) . ' / unit' : format_qty($bt['discount_percent']) . '% off' ?>
                         </td>
-                        <td style="text-align:end;"><a href="?id=<?= $id ?>&del_bulk=<?= (int)$bt['id'] ?>" class="btn btn-sm btn-danger">Remove</a></td>
+                        <td style="text-align:end;"><?= post_action_btn('edit.php?id=' . $id, ['form_action' => 'del_bulk', 'item_id' => (int)$bt['id']], 'Remove', 'btn btn-sm btn-danger') ?></td>
                     </tr>
                     <?php endforeach; ?>
                 </tbody>
@@ -489,7 +506,7 @@ include __DIR__ . '/../../includes/navbar.php';
                         <td class="cell-num cell-primary"><?= format_money($v['selling_price']) ?></td>
                         <td class="cell-num" style="color:var(--muted);"><?= $v['wholesale_price'] > 0 ? format_money($v['wholesale_price']) : '—' ?></td>
                         <td class="cell-num"><?= format_qty($v['stock_qty']) ?></td>
-                        <td style="text-align:end;"><a href="?id=<?= $id ?>&del_variant=<?= (int)$v['id'] ?>" class="btn btn-sm btn-danger">Remove</a></td>
+                        <td style="text-align:end;"><?= post_action_btn('edit.php?id=' . $id, ['form_action' => 'del_variant', 'item_id' => (int)$v['id']], 'Remove', 'btn btn-sm btn-danger') ?></td>
                     </tr>
                     <?php endforeach; ?>
                 </tbody>

@@ -1,9 +1,11 @@
-const CACHE_NAME = 'hwpos-shell-v1';
+// Static-shell-only Service Worker — NEVER caches authenticated PHP responses (shared-till safe).
+const CACHE_NAME = 'hwpos-static-v2';
 const SHELL_ASSETS = [
     './assets/css/bootstrap.min.css',
     './assets/css/style.css?v=2',
     './assets/js/app.js?v=2',
-    './assets/js/offline-sync.js'
+    './assets/js/offline-sync.js',
+    './manifest.webmanifest'
 ];
 
 self.addEventListener('install', (event) => {
@@ -27,21 +29,11 @@ self.addEventListener('fetch', (event) => {
     const url = new URL(event.request.url);
     if (url.origin !== self.location.origin) return;
 
-    // Network-first for PHP pages, cache fallback when offline
-    if (url.pathname.endsWith('.php')) {
-        event.respondWith(
-            fetch(event.request)
-                .then((res) => {
-                    const copy = res.clone();
-                    caches.open(CACHE_NAME).then((c) => c.put(event.request, copy));
-                    return res;
-                })
-                .catch(() => caches.match(event.request))
-        );
+    // Never cache PHP / dynamic endpoints so authenticated pages cannot leak across shifts
+    if (url.pathname.endsWith('.php') || url.pathname.includes('/ajax/') || url.pathname.includes('/modules/')) {
         return;
     }
 
-    // Cache-first for static assets
     event.respondWith(
         caches.match(event.request).then((cached) => cached || fetch(event.request))
     );

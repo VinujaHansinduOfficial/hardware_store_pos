@@ -20,8 +20,26 @@ function page_title($title = '') {
     return $title ? $title . ' | ' . APP_NAME : APP_NAME;
 }
 
+function csrf_field(): string {
+    return '<input type="hidden" name="_csrf" value="' . e(\App\Core\Auth::csrfToken()) . '">';
+}
+
+/**
+ * Renders a CSRF-protected inline POST button (replaces unsafe state-changing GET links).
+ */
+function post_action_btn(string $actionUrl, array $fields, string $label, string $btnClass = 'btn btn-sm btn-secondary', string $confirm = ''): string {
+    $onsubmit = $confirm !== '' ? ' onsubmit="return confirm(' . e(json_encode($confirm)) . ')"' : '';
+    $html = '<form method="post" action="' . e($actionUrl) . '" style="display:inline;"' . $onsubmit . '>' . csrf_field();
+    foreach ($fields as $k => $v) {
+        $html .= '<input type="hidden" name="' . e($k) . '" value="' . e($v) . '">';
+    }
+    $html .= '<button type="submit" class="' . e($btnClass) . '">' . e($label) . '</button></form>';
+    return $html;
+}
+
 function get_count(PDO $pdo, string $table, string $where = '1=1'): int {
-    $stmt = $pdo->query("SELECT COUNT(*) AS total FROM {$table} WHERE {$where}");
+    $safeTable = preg_replace('/[^a-zA-Z0-9_]/', '', $table);
+    $stmt = $pdo->query("SELECT COUNT(*) AS total FROM `{$safeTable}` WHERE {$where}");
     $row = $stmt->fetch();
     return (int)($row['total'] ?? 0);
 }
@@ -53,9 +71,7 @@ function stock_badge($qty, $reorderLevel = 5): string {
 }
 
 function render_flashes(): void {
-    if (!class_exists(\App\Core\Flash::class)) {
-        return;
-    }
+    if (!class_exists(\App\Core\Flash::class)) return;
     foreach (\App\Core\Flash::getAll() as $f) {
         $type = in_array($f['type'], ['success', 'danger', 'warning', 'info'], true) ? $f['type'] : 'info';
         echo '<div class="alert alert-' . $type . ' auto-hide" role="status">' . e($f['message']) . '</div>';

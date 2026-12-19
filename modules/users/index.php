@@ -5,26 +5,34 @@ require_once __DIR__ . '/../../includes/helpers.php';
 
 use App\Core\Auth;
 use App\Core\Flash;
+use App\Core\TenantScope;
+use App\Services\AuditService;
 
 Auth::requirePermission($pdo, 'users.manage');
+$tenantId = TenantScope::id($pdo);
 
-if (isset($_GET['toggle'])) {
-    $tid = (int)$_GET['toggle'];
-    if ($tid === Auth::id()) {
+if (is_post() && ($_POST['action'] ?? '') === 'toggle') {
+    $uid = (int)($_POST['id'] ?? 0);
+    if ($uid === Auth::id()) {
         Flash::set('warning', 'You cannot deactivate your own account.');
-    } else {
-        $pdo->prepare("UPDATE users SET is_active = IF(is_active = 1, 0, 1) WHERE id = ?")->execute([$tid]);
+    } elseif (TenantScope::toggleActive($pdo, 'users', $uid, $tenantId)) {
+        AuditService::log($pdo, 'user.toggle_active', 'user', $uid);
         Flash::set('success', 'User status updated.');
+    } else {
+        Flash::set('danger', 'User not found.');
     }
     redirect('index.php');
 }
 
-$users = $pdo->query("
+$uStmt = $pdo->prepare("
     SELECT u.*, r.name AS role_name
     FROM users u
     JOIN roles r ON r.id = u.role_id
+    WHERE u.tenant_id = ?
     ORDER BY u.id ASC
-")->fetchAll();
+");
+$uStmt->execute([$tenantId]);
+$users = $uStmt->fetchAll();
 
 $pageTitle = page_title('Users & Roles');
 include __DIR__ . '/../../includes/header.php';
@@ -37,6 +45,7 @@ include __DIR__ . '/../../includes/navbar.php';
         <p class="page-head__sub">Manage store users, roles, and access control</p>
     </div>
     <div class="page-head__actions">
+        <a href="<?= BASE_URL ?>/modules/admin/audit_logs.php" class="btn btn-outline-secondary">Audit Log</a>
         <a href="roles.php" class="btn btn-outline-secondary">Role Permissions</a>
         <a href="add.php" class="btn btn-primary">Add Staff User</a>
     </div>
@@ -76,7 +85,7 @@ include __DIR__ . '/../../includes/navbar.php';
                         <div class="module-actions">
                             <a href="edit.php?id=<?= (int)$u['id'] ?>" class="btn btn-sm btn-warning">Edit</a>
                             <?php if ((int)$u['id'] !== Auth::id()): ?>
-                            <a href="?toggle=<?= (int)$u['id'] ?>" class="btn btn-sm btn-secondary">Toggle</a>
+                            <?= post_action_btn('index.php', ['action' => 'toggle', 'id' => (int)$u['id']], 'Toggle', 'btn btn-sm btn-secondary') ?>
                             <?php endif; ?>
                         </div>
                     </td>

@@ -27,8 +27,9 @@ if (is_post()) {
         $pdo->commit();
         Flash::set('success', 'Role permissions updated successfully.');
     } catch (Throwable $e) {
-        $pdo->rollBack();
-        Flash::set('danger', 'Failed to save permissions: ' . $e->getMessage());
+        if ($pdo->inTransaction()) $pdo->rollBack();
+        \App\Core\ErrorHandler::log('ROLE_PERM_ERR', $e->getMessage());
+        Flash::set('danger', 'Failed to save permissions. Please try again.');
     }
     redirect('roles.php');
 }

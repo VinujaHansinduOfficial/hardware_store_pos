@@ -1,5 +1,6 @@
 <?php
 use App\Core\Auth;
+use App\Core\TenantScope;
 
 Auth::requireLogin();
 $authUser = Auth::user();
@@ -19,15 +20,18 @@ $navIsActive = static function (array $prefixes) use ($currentUri): bool {
     return false;
 };
 
-// Live low-stock alert count + active branch name
+// Live low-stock alert count (tenant-scoped) + active branch name
 $lowStockAlertCount = 0;
 $activeBranchName = '';
 try {
-    $lowStockAlertCount = (int)$pdo->query("SELECT COUNT(*) FROM products WHERE is_active = 1 AND stock_qty <= reorder_level")->fetchColumn();
+    $navTenantId = TenantScope::id($pdo);
+    $lsSt = $pdo->prepare("SELECT COUNT(*) FROM products WHERE tenant_id = ? AND is_active = 1 AND stock_qty <= reorder_level");
+    $lsSt->execute([$navTenantId]);
+    $lowStockAlertCount = (int)$lsSt->fetchColumn();
     $abId = Auth::activeBranchId($pdo);
     if ($abId > 0) {
-        $bSt = $pdo->prepare("SELECT name FROM branches WHERE id = ?");
-        $bSt->execute([$abId]);
+        $bSt = $pdo->prepare("SELECT name FROM branches WHERE id = ? AND tenant_id = ?");
+        $bSt->execute([$abId, $navTenantId]);
         $activeBranchName = (string)($bSt->fetchColumn() ?: '');
     }
 } catch (Throwable $e) {
@@ -118,7 +122,7 @@ $navItems = [
     [
         'label' => 'Users',
         'href'  => BASE_URL . '/modules/users/index.php',
-        'match' => ['/modules/users/'],
+        'match' => ['/modules/users/', '/modules/admin/'],
         'perm'  => 'users.manage',
         'icon'  => '<path fill-rule="evenodd" d="M10 2a4 4 0 00-4 4v1H5a1 1 0 00-.994.89l-1 9A1 1 0 004 18h12a1 1 0 00.994-1.11l-1-9A1 1 0 0015 7h-1V6a4 4 0 00-4-4zm2 5V6a2 2 0 10-4 0v1h4z" clip-rule="evenodd"/>',
         'cta'   => false,
@@ -126,7 +130,7 @@ $navItems = [
     [
         'label' => 'POS',
         'href'  => BASE_URL . '/modules/sales/pos.php',
-        'match' => ['/modules/sales/pos.php', '/modules/sales/receipt.php', '/modules/sales/suspended_bills.php', '/modules/sales/refund_return.php'],
+        'match' => ['/modules/sales/pos.php', '/modules/sales/receipt.php', '/modules/sales/suspended_bills.php', '/modules/sales/refund_return.php', '/modules/sales/shifts.php'],
         'perm'  => 'pos.access',
         'icon'  => '<path d="M4 4a2 2 0 00-2 2v1h16V6a2 2 0 00-2-2H4z"/><path fill-rule="evenodd" d="M18 9H2v5a2 2 0 002 2h12a2 2 0 002-2V9zM4 13a1 1 0 011-1h1a1 1 0 110 2H5a1 1 0 01-1-1zm5-1a1 1 0 100 2h1a1 1 0 100-2H9z" clip-rule="evenodd"/>',
         'cta'   => true,
@@ -189,6 +193,12 @@ $navItems = [
                     </a>
                 </li>
                 <?php endforeach; ?>
+                <li>
+                    <a class="nav-pill" href="<?= BASE_URL ?>/modules/auth/change_password.php" title="Change Password & Manager PIN">
+                        <svg viewBox="0 0 20 20" fill="currentColor" aria-hidden="true"><path fill-rule="evenodd" d="M5 9V7a5 5 0 0110 0v2a2 2 0 012 2v5a2 2 0 01-2 2H5a2 2 0 01-2-2v-5a2 2 0 012-2zm8-2v2H7V7a3 3 0 016 0z" clip-rule="evenodd"/></svg>
+                        <span>Security</span>
+                    </a>
+                </li>
                 <li>
                     <a class="nav-pill" href="<?= BASE_URL ?>/modules/auth/logout.php" title="Sign out">
                         <svg viewBox="0 0 20 20" fill="currentColor" aria-hidden="true"><path fill-rule="evenodd" d="M3 3a1 1 0 00-1 1v12a1 1 0 102 0V4a1 1 0 00-1-1zm10.293 9.293a1 1 0 001.414 1.414l3-3a1 1 0 000-1.414l-3-3a1 1 0 10-1.414 1.414L14.586 9H7a1 1 0 100 2h7.586l-1.293 1.293z" clip-rule="evenodd"/></svg>

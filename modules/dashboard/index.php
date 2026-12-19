@@ -3,45 +3,108 @@ require_once __DIR__ . '/../../config/config.php';
 require_once __DIR__ . '/../../config/database.php';
 require_once __DIR__ . '/../../includes/helpers.php';
 
+use App\Core\Auth;
+use App\Core\TenantScope;
+
+Auth::requirePermission($pdo, 'dashboard.view');
+$tenantId = TenantScope::id($pdo);
+
 $pageTitle = page_title('Dashboard');
 
-$productCount  = get_count($pdo, 'products', 'is_active = 1');
-$categoryCount = get_count($pdo, 'categories', 'is_active = 1');
-$supplierCount = get_count($pdo, 'suppliers', 'is_active = 1');
-$customerCount = get_count($pdo, 'customers', 'is_active = 1');
-$lowStockCount = get_count($pdo, 'products', 'is_active = 1 AND stock_qty <= reorder_level');
+$countFor = static function (PDO $pdo, string $sql, array $params = []): int {
+    $st = $pdo->prepare($sql);
+    $st->execute($params);
+    return (int)$st->fetchColumn();
+};
+
+$productCount  = $countFor($pdo, "SELECT COUNT(*) FROM products WHERE tenant_id = ? AND is_active = 1", [$tenantId]);
+$categoryCount = $countFor($pdo, "SELECT COUNT(*) FROM categories WHERE tenant_id = ? AND is_active = 1", [$tenantId]);
+$supplierCount = $countFor($pdo, "SELECT COUNT(*) FROM suppliers WHERE tenant_id = ? AND is_active = 1", [$tenantId]);
+$customerCount = $countFor($pdo, "SELECT COUNT(*) FROM customers WHERE tenant_id = ? AND is_active = 1", [$tenantId]);
+$lowStockCount = $countFor($pdo, "SELECT COUNT(*) FROM products WHERE tenant_id = ? AND is_active = 1 AND stock_qty <= reorder_level", [$tenantId]);
 
 $todayRevenue = 0.0;
 $todaySalesCount = 0;
 $totalOutstanding = 0.0;
+$deadStockCount = 0;
+$deadStockValue = 0.0;
+$categoryMargins = [];
 $recentSales = [];
 $lowStockItems = [];
 
 try {
-    $stmt = $pdo->query("SELECT COUNT(*) AS cnt, COALESCE(SUM(net_amount), 0) AS rev FROM sales WHERE DATE(sale_date) = CURDATE()");
+    $stmt = $pdo->prepare("SELECT COUNT(*) AS cnt, COALESCE(SUM(net_amount), 0) AS rev FROM sales WHERE tenant_id = ? AND DATE(sale_date) = CURDATE() AND status NOT IN ('voided','refunded')");
+    $stmt->execute([$tenantId]);
     $todayRow = $stmt->fetch();
     $todaySalesCount = (int)($todayRow['cnt'] ?? 0);
     $todayRevenue    = (float)($todayRow['rev'] ?? 0);
 
-    $outRow = $pdo->query("SELECT COALESCE(SUM(outstanding_balance), 0) AS total FROM customers WHERE is_active = 1")->fetch();
-    $totalOutstanding = (float)($outRow['total'] ?? 0);
+    $outStmt = $pdo->prepare("SELECT COALESCE(SUM(outstanding_balance), 0) AS total FROM customers WHERE tenant_id = ? AND is_active = 1");
+    $outStmt->execute([$tenantId]);
+    $totalOutstanding = (float)$outStmt->fetchColumn();
 
-    $recentSales = $pdo->query("
+    // Dead Stock KPI: active items with stock > 0 and ZERO units sold in the last 30 days
+    $deadStmt = $pdo->prepare("
+        SELECT COUNT(*) AS cnt, COALESCE(SUM(p.stock_qty * p.cost_price), 0) AS val
+        FROM products p
+        WHERE p.tenant_id = ? AND p.is_active = 1 AND p.stock_qty > 0
+          AND NOT EXISTS (
+              SELECT 1
+              FROM sale_items si
+              JOIN sales s ON s.id = si.sale_id
+              WHERE si.product_id = p.id
+                AND s.tenant_id = ?
+                AND s.status NOT IN ('voided','refunded')
+                AND s.sale_date >= DATE_SUB(NOW(), INTERVAL 30 DAY)
+          )
+    ");
+    $deadStmt->execute([$tenantId, $tenantId]);
+    $deadRow = $deadStmt->fetch();
+    $deadStockCount = (int)($deadRow['cnt'] ?? 0);
+    $deadStockValue = (float)($deadRow['val'] ?? 0);
+
+    // Gross Margin by Category (last 30 days)
+    $marginStmt = $pdo->prepare("
+        SELECT
+            COALESCE(c.name, 'Uncategorized') AS category_name,
+            COALESCE(SUM(si.line_total), 0) AS revenue,
+            COALESCE(SUM(COALESCE(si.base_qty, si.qty) * p.cost_price), 0) AS cogs
+        FROM sale_items si
+        JOIN sales s ON s.id = si.sale_id
+        JOIN products p ON p.id = si.product_id
+        LEFT JOIN categories c ON c.id = p.category_id
+        WHERE s.tenant_id = ?
+          AND s.status NOT IN ('voided','refunded')
+          AND s.sale_date >= DATE_SUB(NOW(), INTERVAL 30 DAY)
+        GROUP BY c.id, c.name
+        HAVING revenue > 0
+        ORDER BY (revenue - cogs) DESC
+        LIMIT 8
+    ");
+    $marginStmt->execute([$tenantId]);
+    $categoryMargins = $marginStmt->fetchAll();
+
+    $rsStmt = $pdo->prepare("
         SELECT s.id, s.sale_date, s.payment_method, s.net_amount, s.status,
                c.name AS customer_name
         FROM sales s
         LEFT JOIN customers c ON c.id = s.customer_id
+        WHERE s.tenant_id = ?
         ORDER BY s.sale_date DESC
         LIMIT 6
-    ")->fetchAll();
+    ");
+    $rsStmt->execute([$tenantId]);
+    $recentSales = $rsStmt->fetchAll();
 
-    $lowStockItems = $pdo->query("
+    $lsStmt = $pdo->prepare("
         SELECT id, name, sku, stock_qty, reorder_level, selling_price
         FROM products
-        WHERE is_active = 1 AND stock_qty <= reorder_level
+        WHERE tenant_id = ? AND is_active = 1 AND stock_qty <= reorder_level
         ORDER BY stock_qty ASC, name ASC
         LIMIT 6
-    ")->fetchAll();
+    ");
+    $lsStmt->execute([$tenantId]);
+    $lowStockItems = $lsStmt->fetchAll();
 } catch (Throwable $e) {
     // Gracefully fall back if tables are empty or not yet seeded
 }
@@ -167,14 +230,14 @@ include __DIR__ . '/../../includes/navbar.php';
         </div>
     </a>
 
-    <a href="<?= BASE_URL ?>/modules/suppliers/index.php" class="kpi-card kpi-card--warning">
+    <a href="<?= BASE_URL ?>/modules/reports/stock_report.php" class="kpi-card kpi-card--danger">
         <div>
-            <div class="kpi-card__label">Suppliers &amp; Categories</div>
-            <div class="kpi-card__value"><?= number_format($supplierCount) ?></div>
-            <div class="kpi-card__meta"><?= number_format($categoryCount) ?> product categories</div>
+            <div class="kpi-card__label">Dead Stock (30d)</div>
+            <div class="kpi-card__value" style="color:var(--danger);"><?= format_money($deadStockValue) ?></div>
+            <div class="kpi-card__meta"><?= number_format($deadStockCount) ?> SKU<?= $deadStockCount === 1 ? '' : 's' ?> with 0 sales in 30d</div>
         </div>
         <div class="kpi-card__icon" aria-hidden="true">
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="1" y="3" width="15" height="13"/><polygon points="16 8 20 8 23 11 23 16 16 16 16 8"/><circle cx="5.5" cy="18.5" r="2.5"/><circle cx="18.5" cy="18.5" r="2.5"/></svg>
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><line x1="12" y1="8" x2="12" y2="12"/><line x1="12" y1="16" x2="12.01" y2="16"/></svg>
         </div>
     </a>
 </section>
@@ -379,5 +442,61 @@ include __DIR__ . '/../../includes/navbar.php';
         <?php endif; ?>
     </section>
 </div>
+
+<!-- Gross Margin by Category (Last 30 Days) -->
+<section class="card" style="margin-block-start:20px;" aria-labelledby="catMarginTitle">
+    <div class="card-header">
+        <h2 class="card-header__title" id="catMarginTitle">Gross Margin by Category (Last 30 Days)</h2>
+        <div style="display:flex;gap:6px;">
+            <a href="<?= BASE_URL ?>/modules/reports/tax_ledger.php" class="btn btn-sm btn-outline-secondary">Tax &amp; Ledger</a>
+            <a href="<?= BASE_URL ?>/modules/reports/profit_loss.php" class="btn btn-sm btn-outline-secondary">Full P&amp;L</a>
+        </div>
+    </div>
+    <?php if (empty($categoryMargins)): ?>
+    <div class="empty-state" style="padding:28px 16px;">
+        <div class="empty-state__title">No 30-day category sales yet</div>
+        <div class="empty-state__desc">Category margins will populate automatically as sales are recorded.</div>
+    </div>
+    <?php else: ?>
+    <div class="table-responsive" tabindex="0" role="region" aria-label="Gross margin by category">
+        <table class="table table-stack">
+            <thead>
+                <tr>
+                    <th>Category</th>
+                    <th style="text-align:end;">30d Revenue</th>
+                    <th style="text-align:end;">Est. COGS</th>
+                    <th style="text-align:end;">Gross Profit</th>
+                    <th style="min-inline-size:160px;">Margin %</th>
+                </tr>
+            </thead>
+            <tbody>
+                <?php foreach ($categoryMargins as $cm):
+                    $rev = (float)$cm['revenue'];
+                    $cogs = (float)$cm['cogs'];
+                    $gp = $rev - $cogs;
+                    $mPct = $rev > 0 ? round(($gp / $rev) * 100, 1) : 0.0;
+                    $barW = max(0, min(100, $mPct));
+                    $barCls = $mPct >= 25 ? 'var(--success)' : ($mPct >= 12 ? 'var(--primary)' : 'var(--danger)');
+                ?>
+                <tr>
+                    <td data-label="Category" class="cell-primary"><?= e($cm['category_name']) ?></td>
+                    <td data-label="Revenue" class="cell-num"><?= format_money($rev) ?></td>
+                    <td data-label="COGS" class="cell-num" style="color:var(--muted);"><?= format_money($cogs) ?></td>
+                    <td data-label="Gross Profit" class="cell-num" style="font-weight:700;color:<?= $gp >= 0 ? 'var(--success)' : 'var(--danger)' ?>;"><?= format_money($gp) ?></td>
+                    <td data-label="Margin %">
+                        <div style="display:flex;align-items:center;gap:8px;">
+                            <div style="flex:1;height:7px;background:var(--bg-2);border-radius:999px;overflow:hidden;">
+                                <div style="height:100%;width:<?= $barW ?>%;background:<?= $barCls ?>;"></div>
+                            </div>
+                            <span class="mono" style="font-size:0.78rem;font-weight:700;min-width:44px;text-align:end;"><?= number_format($mPct, 1) ?>%</span>
+                        </div>
+                    </td>
+                </tr>
+                <?php endforeach; ?>
+            </tbody>
+        </table>
+    </div>
+    <?php endif; ?>
+</section>
 
 <?php include __DIR__ . '/../../includes/footer.php'; ?>

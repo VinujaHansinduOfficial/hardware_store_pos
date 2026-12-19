@@ -4,25 +4,32 @@ require_once __DIR__ . '/../../config/database.php';
 require_once __DIR__ . '/../../includes/helpers.php';
 
 use App\Core\Auth;
+use App\Core\ErrorHandler;
 use App\Core\Flash;
+use App\Core\Security;
+use App\Core\TenantScope;
+use App\Services\AuditService;
 
 Auth::requirePermission($pdo, 'branches.manage');
+$tenantId = TenantScope::id($pdo);
 
-if (isset($_GET['switch'])) {
-    $bid = (int)$_GET['switch'];
-    $chk = $pdo->prepare("SELECT id, name FROM branches WHERE id = ? AND is_active = 1");
-    $chk->execute([$bid]);
+if (is_post() && ($_POST['action'] ?? '') === 'switch') {
+    $bid = (int)($_POST['id'] ?? 0);
+    $chk = $pdo->prepare("SELECT id, name FROM branches WHERE id = ? AND tenant_id = ? AND is_active = 1");
+    $chk->execute([$bid, $tenantId]);
     $br = $chk->fetch();
     if ($br) {
         Auth::setActiveBranch((int)$br['id']);
         Flash::set('success', "Switched active branch context to {$br['name']}.");
     }
-    redirect($_GET['back'] ?? 'index.php');
+    redirect(Security::sanitizeNextUrl($_POST['back'] ?? null, 'index.php'));
 }
 
-if (isset($_GET['toggle'])) {
-    $pdo->prepare("UPDATE branches SET is_active = IF(is_active = 1, 0, 1) WHERE id = ? AND is_default = 0")
-        ->execute([(int)$_GET['toggle']]);
+if (is_post() && ($_POST['action'] ?? '') === 'toggle') {
+    $bid = (int)($_POST['id'] ?? 0);
+    $pdo->prepare("UPDATE branches SET is_active = IF(is_active = 1, 0, 1) WHERE id = ? AND tenant_id = ? AND is_default = 0")
+        ->execute([$bid, $tenantId]);
+    AuditService::log($pdo, 'branch.toggle_active', 'branch', $bid);
     Flash::set('success', 'Branch status updated.');
     redirect('index.php');
 }
@@ -38,17 +45,18 @@ if (is_post()) {
     } else {
         try {
             $pdo->beginTransaction();
-            $pdo->prepare("INSERT INTO branches (code, name, phone, address, is_default, is_active) VALUES (?, ?, ?, ?, 0, 1)")
-                ->execute([$code, $name, $phone ?: null, $address ?: null]);
+            $pdo->prepare("INSERT INTO branches (tenant_id, code, name, phone, address, is_default, is_active) VALUES (?, ?, ?, ?, ?, 0, 1)")
+                ->execute([$tenantId, $code, $name, $phone ?: null, $address ?: null]);
             $newBid = (int)$pdo->lastInsertId();
-            // Automatically provision a primary warehouse for the new branch
-            $pdo->prepare("INSERT INTO warehouses (branch_id, code, name, location, is_default, is_active) VALUES (?, ?, ?, ?, 1, 1)")
-                ->execute([$newBid, 'WH-' . $code, $name . ' Store', $address ?: 'Branch Floor']);
+            $pdo->prepare("INSERT INTO warehouses (tenant_id, branch_id, code, name, location, is_default, is_active) VALUES (?, ?, ?, ?, ?, 1, 1)")
+                ->execute([$tenantId, $newBid, 'WH-' . $code, $name . ' Store', $address ?: 'Branch Floor']);
             $pdo->commit();
+            AuditService::log($pdo, 'branch.create', 'branch', $newBid, ['code' => $code, 'name' => $name]);
             Flash::set('success', "Branch '{$name}' and its default warehouse created.");
         } catch (Throwable $e) {
-            $pdo->rollBack();
-            Flash::set('danger', 'Could not create branch (code may already exist): ' . $e->getMessage());
+            if ($pdo->inTransaction()) $pdo->rollBack();
+            ErrorHandler::log('BRANCH_CREATE_ERR', $e->getMessage());
+            Flash::set('danger', 'Could not create branch. The branch code may already exist.');
         }
     }
     redirect('index.php');
@@ -56,14 +64,17 @@ if (is_post()) {
 
 $activeBranchId = Auth::activeBranchId($pdo);
 
-$branches = $pdo->query("
+$brStmt = $pdo->prepare("
     SELECT b.*,
            (SELECT COUNT(*) FROM warehouses w WHERE w.branch_id = b.id AND w.is_active = 1) AS wh_count,
            (SELECT COUNT(*) FROM sales s WHERE s.branch_id = b.id) AS sale_count,
            (SELECT COALESCE(SUM(s.net_amount), 0) FROM sales s WHERE s.branch_id = b.id) AS total_revenue
     FROM branches b
+    WHERE b.tenant_id = ?
     ORDER BY b.is_default DESC, b.id ASC
-")->fetchAll();
+");
+$brStmt->execute([$tenantId]);
+$branches = $brStmt->fetchAll();
 
 $pageTitle = page_title('Store Branches');
 include __DIR__ . '/../../includes/header.php';
@@ -144,10 +155,10 @@ include __DIR__ . '/../../includes/navbar.php';
                         <td data-label="Actions">
                             <div class="module-actions">
                                 <?php if (!$isCurrent && $b['is_active']): ?>
-                                <a href="?switch=<?= (int)$b['id'] ?>" class="btn btn-sm btn-primary">Switch Here</a>
+                                <?= post_action_btn('index.php', ['action' => 'switch', 'id' => (int)$b['id']], 'Switch Here', 'btn btn-sm btn-primary') ?>
                                 <?php endif; ?>
                                 <?php if (!$b['is_default']): ?>
-                                <a href="?toggle=<?= (int)$b['id'] ?>" class="btn btn-sm btn-secondary">Toggle</a>
+                                <?= post_action_btn('index.php', ['action' => 'toggle', 'id' => (int)$b['id']], 'Toggle', 'btn btn-sm btn-secondary') ?>
                                 <?php endif; ?>
                             </div>
                         </td>

@@ -4,11 +4,13 @@ require_once __DIR__ . '/../../config/database.php';
 require_once __DIR__ . '/../../includes/helpers.php';
 
 use App\Core\Auth;
+use App\Core\TenantScope;
 
 Auth::requirePermission($pdo, 'products.manage');
+$tenantId = TenantScope::id($pdo);
 
 $pageTitle = page_title('Products');
-$rows = $pdo->query("
+$stmt = $pdo->prepare("
     SELECT p.*,
            c.name  AS category_name,
            sc.name AS subcategory_name,
@@ -20,8 +22,11 @@ $rows = $pdo->query("
     LEFT JOIN subcategories sc ON sc.id = p.subcategory_id
     LEFT JOIN suppliers s      ON s.id = p.supplier_id
     LEFT JOIN units u          ON u.id = p.unit_id
+    WHERE p.tenant_id = ?
     ORDER BY p.id DESC
-")->fetchAll();
+");
+$stmt->execute([$tenantId]);
+$rows = $stmt->fetchAll();
 
 $totalCount = count($rows);
 
@@ -120,7 +125,7 @@ include __DIR__ . '/../../includes/navbar.php';
                         <div class="module-actions">
                             <a class="btn btn-sm btn-warning" href="edit.php?id=<?= (int)$row['id'] ?>">Edit</a>
                             <a class="btn btn-sm btn-outline-secondary" href="barcode_labels.php?id=<?= (int)$row['id'] ?>" title="Print barcode">Barcode</a>
-                            <a class="btn btn-sm btn-secondary" href="deactivate.php?id=<?= (int)$row['id'] ?>">Toggle</a>
+                            <?= post_action_btn('deactivate.php', ['id' => (int)$row['id']], 'Toggle', 'btn btn-sm btn-secondary') ?>
                         </div>
                     </td>
                 </tr>

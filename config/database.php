@@ -1,22 +1,6 @@
 <?php
 require_once __DIR__ . '/config.php';
 
-// Load optional .env file for Cloud / Ubuntu VPS deployments
-$envFile = __DIR__ . '/../.env';
-if (is_file($envFile) && is_readable($envFile)) {
-    foreach (file($envFile, FILE_IGNORE_NEW_LINES | FILE_SKIP_EMPTY_LINES) as $line) {
-        $line = trim($line);
-        if ($line === '' || str_starts_with($line, '#') || !str_contains($line, '=')) continue;
-        [$k, $v] = explode('=', $line, 2);
-        $k = trim($k);
-        $v = trim($v, " \t\n\r\0\x0B\"'");
-        if ($k !== '' && getenv($k) === false) {
-            putenv("{$k}={$v}");
-            $_ENV[$k] = $v;
-        }
-    }
-}
-
 $host     = getenv('DB_HOST') ?: 'localhost';
 $port     = getenv('DB_PORT') ?: '3306';
 $dbname   = getenv('DB_NAME') ?: 'hardware_store_pos';
@@ -31,9 +15,16 @@ try {
         [
             PDO::ATTR_ERRMODE            => PDO::ERRMODE_EXCEPTION,
             PDO::ATTR_DEFAULT_FETCH_MODE => PDO::FETCH_ASSOC,
+            PDO::ATTR_EMULATE_PREPARES   => false,
         ]
     );
 } catch (PDOException $e) {
-    die('Database connection failed: ' . $e->getMessage());
+    \App\Core\ErrorHandler::log('DB_CONNECT', $e->getMessage(), ['host' => $host, 'db' => $dbname]);
+    if (PHP_SAPI === 'cli') {
+        fwrite(STDERR, "Database connection failed. Check storage/logs/app.log\n");
+        exit(1);
+    }
+    http_response_code(503);
+    die('Service temporarily unavailable. Please verify database configuration.');
 }
 ?>

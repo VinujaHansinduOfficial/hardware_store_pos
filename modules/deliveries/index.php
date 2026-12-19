@@ -4,17 +4,26 @@ require_once __DIR__ . '/../../config/database.php';
 require_once __DIR__ . '/../../includes/helpers.php';
 
 use App\Core\Auth;
+use App\Core\ErrorHandler;
 use App\Core\Flash;
+use App\Core\TenantScope;
 use App\Services\DeliveryService;
 
 Auth::requirePermission($pdo, 'deliveries.manage');
+$tenantId = TenantScope::id($pdo);
 
-if (isset($_GET['set_status'], $_GET['id'])) {
+if (is_post() && ($_POST['form_action'] ?? '') === 'set_status') {
     try {
-        DeliveryService::updateStatus($pdo, (int)$_GET['id'], $_GET['set_status']);
-        Flash::set('success', 'Delivery status updated to ' . ucfirst(str_replace('_', ' ', $_GET['set_status'])) . '.');
-    } catch (Throwable $e) {
+        $did = (int)($_POST['id'] ?? 0);
+        TenantScope::assertOwns($pdo, 'deliveries', $did, $tenantId);
+        $newStatus = (string)($_POST['set_status'] ?? '');
+        DeliveryService::updateStatus($pdo, $did, $newStatus);
+        Flash::set('success', 'Delivery status updated to ' . ucfirst(str_replace('_', ' ', $newStatus)) . '.');
+    } catch (RuntimeException $e) {
         Flash::set('danger', $e->getMessage());
+    } catch (Throwable $e) {
+        ErrorHandler::log('DELIVERY_STATUS_ERR', $e->getMessage());
+        Flash::set('danger', 'Unable to update delivery status.');
     }
     redirect('index.php');
 }
@@ -24,8 +33,11 @@ if (is_post()) {
         $did = DeliveryService::create($pdo, $_POST, Auth::id());
         Flash::set('success', 'Delivery scheduled successfully.');
         redirect('note.php?id=' . $did);
-    } catch (Throwable $e) {
+    } catch (RuntimeException $e) {
         Flash::set('danger', $e->getMessage());
+    } catch (Throwable $e) {
+        ErrorHandler::log('DELIVERY_CREATE_ERR', $e->getMessage());
+        Flash::set('danger', 'Unable to schedule delivery.');
     }
 }
 
@@ -36,17 +48,17 @@ if ($prefillSaleId > 0) {
     $st = $pdo->prepare("
         SELECT s.id, s.customer_id, c.name AS customer_name, c.phone AS customer_phone, c.address AS customer_address
         FROM sales s LEFT JOIN customers c ON c.id = s.customer_id
-        WHERE s.id = ?
+        WHERE s.id = ? AND s.tenant_id = ?
     ");
-    $st->execute([$prefillSaleId]);
+    $st->execute([$prefillSaleId, $tenantId]);
     $prefillSale = $st->fetch();
 }
 
 $statusFilter = $_GET['status'] ?? '';
-$where = '1=1';
-$params = [];
+$where = 'd.tenant_id = ?';
+$params = [$tenantId];
 if (in_array($statusFilter, ['pending', 'dispatched', 'in_transit', 'delivered', 'cancelled'], true)) {
-    $where = 'd.status = ?';
+    $where .= ' AND d.status = ?';
     $params[] = $statusFilter;
 }
 
@@ -172,9 +184,9 @@ include __DIR__ . '/../../includes/navbar.php';
                             <div class="module-actions">
                                 <a href="note.php?id=<?= (int)$d['id'] ?>" class="btn btn-sm btn-outline-secondary">Note</a>
                                 <?php if ($st === 'pending'): ?>
-                                <a href="?id=<?= (int)$d['id'] ?>&set_status=dispatched" class="btn btn-sm btn-primary">Dispatch</a>
+                                <?= post_action_btn('index.php', ['form_action' => 'set_status', 'id' => (int)$d['id'], 'set_status' => 'dispatched'], 'Dispatch', 'btn btn-sm btn-primary') ?>
                                 <?php elseif ($st === 'dispatched' || $st === 'in_transit'): ?>
-                                <a href="?id=<?= (int)$d['id'] ?>&set_status=delivered" class="btn btn-sm btn-success">Delivered</a>
+                                <?= post_action_btn('index.php', ['form_action' => 'set_status', 'id' => (int)$d['id'], 'set_status' => 'delivered'], 'Delivered', 'btn btn-sm btn-success') ?>
                                 <?php endif; ?>
                             </div>
                         </td>

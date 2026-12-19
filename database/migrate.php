@@ -574,11 +574,16 @@ function runMigrations(PDO $pdo): array {
 
     $userCount = (int)$pdo->query("SELECT COUNT(*) FROM users")->fetchColumn();
     if ($userCount === 0 && isset($roleMap['Admin'])) {
+        // Generate cryptographically random initial admin password (never hardcode admin123)
+        $initialPass = bin2hex(random_bytes(7));
         $pdo->prepare("
-            INSERT INTO users (role_id, full_name, username, email, password_hash, is_active)
-            VALUES (?, 'Store Administrator', 'admin', 'admin@hardwarepos.local', ?, 1)
-        ")->execute([(int)$roleMap['Admin'], password_hash('admin123', PASSWORD_DEFAULT)]);
-        $log[] = 'Created default Admin user (admin / admin123).';
+            INSERT INTO users (role_id, full_name, username, email, password_hash, must_change_password, is_active)
+            VALUES (?, 'Store Administrator', 'admin', 'admin@hardwarepos.local', ?, 1, 1)
+        ")->execute([(int)$roleMap['Admin'], password_hash($initialPass, PASSWORD_DEFAULT)]);
+        $credDir = realpath(__DIR__ . '/..') . DIRECTORY_SEPARATOR . 'storage';
+        if (!is_dir($credDir)) @mkdir($credDir, 0750, true);
+        @file_put_contents($credDir . DIRECTORY_SEPARATOR . 'initial_admin_credentials.txt', "Username: admin\nTemporary Password: {$initialPass}\nDelete this file after first login!\n");
+        $log[] = "Created initial Admin user (username: admin) — temporary password saved to storage/initial_admin_credentials.txt (forced password change on first login).";
     }
 
     // Seed Default Branch & Main Warehouse + Backfill warehouse_stock
@@ -635,7 +640,31 @@ function runMigrations(PDO $pdo): array {
         }
     }
 
-    $log[] = 'Phase 1 + Phase 2 + Phase 3 + Phase 4 migrations completed successfully.';
+    // Run versioned migrations in database/migrations/*.php tracked via schema_migrations
+    $pdo->exec("
+        CREATE TABLE IF NOT EXISTS schema_migrations (
+            version VARCHAR(120) PRIMARY KEY,
+            applied_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+        ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4
+    ");
+    $applied = $pdo->query("SELECT version FROM schema_migrations")->fetchAll(PDO::FETCH_COLUMN);
+    $appliedSet = array_flip($applied);
+
+    $migFiles = glob(__DIR__ . '/migrations/*.php') ?: [];
+    sort($migFiles);
+    foreach ($migFiles as $mf) {
+        $ver = basename($mf, '.php');
+        if (isset($appliedSet[$ver])) continue;
+        $fn = require $mf;
+        if (is_callable($fn)) {
+            $subLog = $fn($pdo, 'columnExists');
+            foreach ($subLog as $line) $log[] = $line;
+        }
+        $pdo->prepare("INSERT IGNORE INTO schema_migrations (version) VALUES (?)")->execute([$ver]);
+        $log[] = "Recorded migration: {$ver}";
+    }
+
+    $log[] = 'All versioned migrations completed successfully.';
     return $log;
 }
 

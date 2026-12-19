@@ -4,27 +4,31 @@ require_once __DIR__ . '/../../config/database.php';
 require_once __DIR__ . '/../../includes/helpers.php';
 
 use App\Core\Auth;
+use App\Core\ErrorHandler;
 use App\Core\Flash;
 use App\Core\Tenant;
+use App\Services\AuditService;
 
 Auth::requirePermission($pdo, 'saas.manage');
 
-if (isset($_GET['switch'])) {
-    $tid = (int)$_GET['switch'];
+if (is_post() && ($_POST['action'] ?? '') === 'switch') {
+    $tid = (int)($_POST['id'] ?? 0);
     $st = $pdo->prepare("SELECT id, business_name FROM tenants WHERE id = ?");
     $st->execute([$tid]);
     $t = $st->fetch();
     if ($t) {
         Tenant::setActive((int)$t['id']);
+        AuditService::log($pdo, 'tenant.switch', 'tenant', (int)$t['id']);
         Flash::set('success', "Switched active tenant context to {$t['business_name']}.");
     }
     redirect('tenants.php');
 }
 
-if (isset($_GET['toggle'])) {
-    $tid = (int)$_GET['toggle'];
+if (is_post() && ($_POST['action'] ?? '') === 'toggle') {
+    $tid = (int)($_POST['id'] ?? 0);
     if ($tid !== 1) {
         $pdo->prepare("UPDATE tenants SET status = IF(status = 'suspended', 'active', 'suspended') WHERE id = ?")->execute([$tid]);
+        AuditService::log($pdo, 'tenant.toggle_status', 'tenant', $tid);
         Flash::set('info', 'Tenant status updated.');
     }
     redirect('tenants.php');
@@ -42,9 +46,13 @@ if (is_post()) {
             trim($_POST['admin_username'] ?? ''),
             (string)($_POST['admin_password'] ?? '')
         );
+        AuditService::log($pdo, 'tenant.provision', 'tenant', $tid);
         Flash::set('success', "New hardware store tenant #{$tid} provisioned with default branch, warehouse, admin login & 14-day trial!");
-    } catch (Throwable $e) {
+    } catch (RuntimeException $e) {
         Flash::set('danger', $e->getMessage());
+    } catch (Throwable $e) {
+        ErrorHandler::log('TENANT_PROVISION_ERR', $e->getMessage());
+        Flash::set('danger', 'Could not provision tenant. The slug or admin username may already exist.');
     }
     redirect('tenants.php');
 }
@@ -150,10 +158,10 @@ include __DIR__ . '/../../includes/navbar.php';
                         <td data-label="Actions">
                             <div class="module-actions">
                                 <?php if (!$isCur): ?>
-                                <a href="?switch=<?= (int)$t['id'] ?>" class="btn btn-sm btn-primary">Switch</a>
+                                <?= post_action_btn('tenants.php', ['action' => 'switch', 'id' => (int)$t['id']], 'Switch', 'btn btn-sm btn-primary') ?>
                                 <?php endif; ?>
                                 <?php if ((int)$t['id'] !== 1): ?>
-                                <a href="?toggle=<?= (int)$t['id'] ?>" class="btn btn-sm btn-secondary"><?= $t['status'] === 'suspended' ? 'Activate' : 'Suspend' ?></a>
+                                <?= post_action_btn('tenants.php', ['action' => 'toggle', 'id' => (int)$t['id']], $t['status'] === 'suspended' ? 'Activate' : 'Suspend', 'btn btn-sm btn-secondary') ?>
                                 <?php endif; ?>
                             </div>
                         </td>

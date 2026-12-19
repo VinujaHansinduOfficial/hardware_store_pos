@@ -30,7 +30,8 @@ if (is_post()) {
         $res = BackupService::createBackup($pdo, $encrypt, Auth::user()['username'] ?? 'admin', 30);
         Flash::set('success', "Backup '{$res['filename']}' created ({$res['tables']} tables, " . number_format($res['size'] / 1024, 1) . ' KB).');
     } catch (Throwable $e) {
-        Flash::set('danger', 'Backup failed: ' . $e->getMessage());
+        \App\Core\ErrorHandler::log('BACKUP_ERR', $e->getMessage());
+        Flash::set('danger', 'Backup failed. Check server logs for details.');
     }
     redirect('backups.php');
 }

@@ -4,18 +4,23 @@ require_once __DIR__ . '/../../config/database.php';
 require_once __DIR__ . '/../../includes/helpers.php';
 
 use App\Core\Auth;
+use App\Core\ErrorHandler;
 use App\Core\Flash;
+use App\Core\TenantScope;
 use App\Services\InventoryService;
 
 Auth::requirePermission($pdo, 'inventory.manage');
+$tenantId = TenantScope::id($pdo);
 
-$products = $pdo->query("
+$pStmt = $pdo->prepare("
     SELECT p.id, p.name, p.sku, p.stock_qty, COALESCE(u.short_name, 'pcs') AS unit_short
     FROM products p
     LEFT JOIN units u ON u.id = p.unit_id
-    WHERE p.is_active = 1
+    WHERE p.is_active = 1 AND p.tenant_id = ?
     ORDER BY p.name ASC
-")->fetchAll();
+");
+$pStmt->execute([$tenantId]);
+$products = $pStmt->fetchAll();
 
 if (is_post()) {
     $productId = (int)($_POST['product_id'] ?? 0);
@@ -29,18 +34,27 @@ if (is_post()) {
         $pdo->beginTransaction();
         try {
             if ($mode === 'set_exact') {
-                $cur = (float)$pdo->query("SELECT stock_qty FROM products WHERE id = {$productId}")->fetchColumn();
-                $delta = $qty - $cur;
-                $newBal = InventoryService::recordMovement($pdo, $productId, 'adjustment', $delta, 'manual', null, "Stock count adjustment: {$notes}", Auth::id());
+                $curStmt = $pdo->prepare("SELECT stock_qty FROM products WHERE id = ? AND tenant_id = ? FOR UPDATE");
+                $curStmt->execute([$productId, $tenantId]);
+                $curVal = $curStmt->fetchColumn();
+                if ($curVal === false) {
+                    throw new RuntimeException('Product not found.');
+                }
+                $delta = $qty - (float)$curVal;
+                $newBal = InventoryService::recordMovement($pdo, $productId, 'adjustment', $delta, 'manual', null, "Stock count adjustment: {$notes}", Auth::id(), null, null, $tenantId);
             } else {
-                $newBal = InventoryService::recordMovement($pdo, $productId, 'stock_out', $qty, 'manual', null, $notes, Auth::id());
+                $newBal = InventoryService::recordMovement($pdo, $productId, 'stock_out', $qty, 'manual', null, $notes, Auth::id(), null, null, $tenantId);
             }
             $pdo->commit();
             Flash::set('success', "Inventory updated. New balance: " . format_qty($newBal));
             redirect('stock_history.php?product_id=' . $productId);
-        } catch (Throwable $e) {
-            $pdo->rollBack();
+        } catch (RuntimeException $e) {
+            if ($pdo->inTransaction()) $pdo->rollBack();
             Flash::set('danger', $e->getMessage());
+        } catch (Throwable $e) {
+            if ($pdo->inTransaction()) $pdo->rollBack();
+            ErrorHandler::log('STOCK_OUT_ERR', $e->getMessage());
+            Flash::set('danger', 'Unable to update stock. Please try again.');
         }
     }
 }

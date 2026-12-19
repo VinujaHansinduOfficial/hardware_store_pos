@@ -4,17 +4,21 @@ require_once __DIR__ . '/../../config/database.php';
 require_once __DIR__ . '/../../includes/helpers.php';
 
 use App\Core\Auth;
+use App\Core\TenantScope;
 
 Auth::requirePermission($pdo, 'customers.manage');
+$tenantId = TenantScope::id($pdo);
 
-$rows = $pdo->query("
+$st = $pdo->prepare("
     SELECT c.*,
            (SELECT MIN(s.sale_date) FROM sales s WHERE s.customer_id = c.id AND s.status = 'outstanding') AS oldest_due_date,
            (SELECT COUNT(*) FROM sales s WHERE s.customer_id = c.id AND s.status = 'outstanding') AS unpaid_invoices
     FROM customers c
-    WHERE c.outstanding_balance > 0
+    WHERE c.tenant_id = ? AND c.outstanding_balance > 0
     ORDER BY c.outstanding_balance DESC, c.name ASC
-")->fetchAll();
+");
+$st->execute([$tenantId]);
+$rows = $st->fetchAll();
 
 $totalDue   = array_sum(array_column($rows, 'outstanding_balance'));
 $overLimit  = 0;
@@ -127,6 +131,13 @@ include __DIR__ . '/../../includes/navbar.php';
                     <td data-label="Actions">
                         <div class="module-actions">
                             <a href="payments.php?customer_id=<?= (int)$row['id'] ?>" class="btn btn-sm btn-success">Collect</a>
+                            <?php if (!empty($row['phone'])):
+                                $waNum = preg_replace('/\D+/', '', (string)$row['phone']);
+                                if (strlen($waNum) === 10 && str_starts_with($waNum, '0')) $waNum = '94' . substr($waNum, 1);
+                                $remMsg = "Hello {$row['name']}, this is a friendly reminder from " . APP_NAME . " regarding your outstanding credit balance of " . format_money($bal) . ($row['is_overdue'] ? " (overdue by {$row['age_days']} days)" : '') . ". Kindly arrange settlement at your earliest convenience. Thank you!";
+                            ?>
+                            <a href="https://wa.me/<?= e($waNum) ?>?text=<?= rawurlencode($remMsg) ?>" target="_blank" rel="noopener" class="btn btn-sm btn-primary" title="Send WhatsApp payment reminder">WhatsApp</a>
+                            <?php endif; ?>
                             <a href="history.php?id=<?= (int)$row['id'] ?>" class="btn btn-sm btn-outline-secondary">Ledger</a>
                             <a href="edit.php?id=<?= (int)$row['id'] ?>" class="btn btn-sm btn-secondary">Limit</a>
                         </div>

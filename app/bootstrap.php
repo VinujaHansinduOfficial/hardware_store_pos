@@ -1,11 +1,7 @@
 <?php
 /**
- * Lightweight PSR-style autoloader & bootstrap for app/ MVC layer.
+ * PSR-4 autoloader, hardened session setup, global error handler, and central CSRF enforcement.
  */
-if (session_status() === PHP_SESSION_NONE) {
-    session_start();
-}
-
 spl_autoload_register(static function (string $class): void {
     $prefix = 'App\\';
     if (!str_starts_with($class, $prefix)) {
@@ -17,3 +13,7 @@ spl_autoload_register(static function (string $class): void {
         require_once $file;
     }
 });
+
+\App\Core\ErrorHandler::register();
+\App\Core\Security::startSecureSession();
+\App\Core\Security::enforceCsrf();

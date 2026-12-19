@@ -5,28 +5,34 @@ require_once __DIR__ . '/../../includes/helpers.php';
 
 use App\Core\Auth;
 use App\Core\Flash;
+use App\Core\Security;
 
 if (Auth::check()) {
     redirect(BASE_URL . '/modules/dashboard/index.php');
 }
 
 $error = '';
-$next  = $_GET['next'] ?? (BASE_URL . '/modules/dashboard/index.php');
-// Prevent open redirects
-if (!str_starts_with($next, '/')) {
-    $next = BASE_URL . '/modules/dashboard/index.php';
-}
+$fallback = BASE_URL . '/modules/dashboard/index.php';
+$next     = Security::sanitizeNextUrl($_GET['next'] ?? $_POST['next'] ?? null, $fallback);
 
 if (is_post()) {
     $username = trim($_POST['username'] ?? '');
     $password = (string)($_POST['password'] ?? '');
+
     if ($username === '' || $password === '') {
         $error = 'Please enter both username and password.';
+    } elseif (Auth::isRateLimited($pdo, $username)) {
+        $error = 'Too many failed sign-in attempts. Please wait ' . Auth::LOCKOUT_MINUTES . ' minutes and try again.';
     } elseif (Auth::attempt($pdo, $username, $password)) {
-        Flash::set('success', 'Welcome back, ' . (Auth::user()['full_name'] ?? $username) . '!');
+        $u = Auth::user();
+        if (!empty($u['must_change_password'])) {
+            Flash::set('warning', 'For security, please set a new password before continuing.');
+            redirect(BASE_URL . '/modules/auth/change_password.php');
+        }
+        Flash::set('success', 'Welcome back, ' . ($u['full_name'] ?? $username) . '!');
         redirect($next);
     } else {
-        $error = 'Invalid username or password, or account is inactive.';
+        $error = 'Invalid credentials or inactive account.';
     }
 }
 
@@ -34,56 +40,12 @@ $pageTitle = page_title('Sign In');
 include __DIR__ . '/../../includes/header.php';
 ?>
 <style>
-.auth-shell {
-    min-height: 100dvh;
-    display: grid;
-    place-items: center;
-    padding: 24px 16px;
-    position: relative;
-    z-index: 1;
-}
-.auth-card {
-    width: 100%;
-    max-width: 420px;
-    background: var(--surface);
-    border: 1px solid var(--border);
-    border-radius: var(--radius-lg);
-    box-shadow: var(--shadow-lg);
-    overflow: hidden;
-}
-.auth-banner {
-    background: var(--dark);
-    color: #fff;
-    padding: 28px 28px 24px;
-    border-block-end: 3px solid var(--primary);
-    display: flex;
-    align-items: center;
-    gap: 14px;
-}
-.auth-banner h1 {
-    color: #fff;
-    font-size: 1.25rem;
-    margin: 0;
-}
-.auth-banner p {
-    margin: 2px 0 0;
-    color: rgba(255, 255, 255, 0.65);
-    font-size: 0.8rem;
-    font-family: var(--font-mono);
-}
-.auth-body {
-    padding: 26px 28px 28px;
-}
-.auth-hint {
-    margin-block-start: 18px;
-    padding: 10px 12px;
-    background: var(--surface-subtle);
-    border: 1px dashed var(--border-strong);
-    border-radius: var(--radius-sm);
-    font-size: 0.76rem;
-    color: var(--muted);
-    font-family: var(--font-mono);
-}
+.auth-shell { min-height: 100dvh; display: grid; place-items: center; padding: 24px 16px; position: relative; z-index: 1; }
+.auth-card { width: 100%; max-width: 420px; background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius-lg); box-shadow: var(--shadow-lg); overflow: hidden; }
+.auth-banner { background: var(--dark); color: #fff; padding: 28px 28px 24px; border-block-end: 3px solid var(--primary); display: flex; align-items: center; gap: 14px; }
+.auth-banner h1 { color: #fff; font-size: 1.25rem; margin: 0; }
+.auth-banner p { margin: 2px 0 0; color: rgba(255,255,255,0.65); font-size: 0.8rem; font-family: var(--font-mono); }
+.auth-body { padding: 26px 28px 28px; }
 </style>
 
 <main class="auth-shell" id="main-content">
@@ -96,7 +58,7 @@ include __DIR__ . '/../../includes/header.php';
             </span>
             <div>
                 <h1><?= e(APP_NAME) ?></h1>
-                <p>Staff Sign In &middot; Role-Based POS</p>
+                <p>Secure Staff Sign In</p>
             </div>
         </div>
 
@@ -106,21 +68,18 @@ include __DIR__ . '/../../includes/header.php';
             <?php endif; ?>
 
             <form method="post">
+                <?= csrf_field() ?>
+                <input type="hidden" name="next" value="<?= e($next) ?>">
                 <div class="mb-3">
                     <label class="form-label" for="loginUser">Username or Email</label>
-                    <input id="loginUser" type="text" name="username" class="form-control" value="<?= e(old('username')) ?>" required autofocus autocomplete="username" placeholder="e.g. admin">
+                    <input id="loginUser" type="text" name="username" class="form-control" value="<?= e(old('username')) ?>" required autofocus autocomplete="username">
                 </div>
                 <div class="mb-3">
                     <label class="form-label" for="loginPass">Password</label>
-                    <input id="loginPass" type="password" name="password" class="form-control" required autocomplete="current-password" placeholder="Enter your password">
+                    <input id="loginPass" type="password" name="password" class="form-control" required autocomplete="current-password">
                 </div>
-                <button type="submit" class="btn btn-primary btn-lg" style="width:100%;margin-block-start:6px;">Sign In to POS</button>
+                <button type="submit" class="btn btn-primary btn-lg" style="width:100%;margin-block-start:6px;">Sign In</button>
             </form>
-
-            <div class="auth-hint">
-                Default Admin: <strong>admin</strong> / <strong>admin123</strong><br>
-                Change password under Users after first sign in.
-            </div>
         </div>
     </div>
 </main>

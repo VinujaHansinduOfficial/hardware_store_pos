@@ -4,9 +4,12 @@ require_once __DIR__ . '/../../config/database.php';
 require_once __DIR__ . '/../../includes/helpers.php';
 
 use App\Core\Auth;
+use App\Core\ErrorHandler;
 use App\Core\Flash;
+use App\Core\TenantScope;
 
 Auth::requirePermission($pdo, 'customers.manage');
+$tenantId = TenantScope::id($pdo);
 
 $selectedCustId = (int)($_GET['customer_id'] ?? 0);
 
@@ -21,35 +24,46 @@ if (is_post()) {
     } else {
         $pdo->beginTransaction();
         try {
+            TenantScope::assertOwns($pdo, 'customers', $cid, $tenantId);
             $pdo->prepare("
-                INSERT INTO customer_payments (customer_id, amount, payment_method, payment_date, notes)
-                VALUES (?, ?, ?, NOW(), ?)
-            ")->execute([$cid, $amount, $method, $notes ?: null]);
+                INSERT INTO customer_payments (tenant_id, customer_id, amount, payment_method, payment_date, notes)
+                VALUES (?, ?, ?, ?, NOW(), ?)
+            ")->execute([$tenantId, $cid, $amount, $method, $notes ?: null]);
 
             $pdo->prepare("
                 UPDATE customers
                 SET outstanding_balance = GREATEST(0, outstanding_balance - ?)
-                WHERE id = ?
-            ")->execute([$amount, $cid]);
+                WHERE id = ? AND tenant_id = ?
+            ")->execute([$amount, $cid, $tenantId]);
 
             $pdo->commit();
             Flash::set('success', 'Customer payment of ' . format_money($amount) . ' recorded.');
             redirect('payments.php?customer_id=' . $cid);
+        } catch (RuntimeException $e) {
+            if ($pdo->inTransaction()) $pdo->rollBack();
+            Flash::set('danger', $e->getMessage());
         } catch (Throwable $e) {
-            $pdo->rollBack();
-            Flash::set('danger', 'Payment failed: ' . $e->getMessage());
+            if ($pdo->inTransaction()) $pdo->rollBack();
+            ErrorHandler::log('CUST_PAY_ERR', $e->getMessage());
+            Flash::set('danger', 'Unable to record payment. Please try again.');
         }
     }
 }
 
-$customers = $pdo->query("SELECT id, name, phone, outstanding_balance FROM customers WHERE is_active = 1 ORDER BY outstanding_balance DESC, name ASC")->fetchAll();
-$payments  = $pdo->query("
+$cSt = $pdo->prepare("SELECT id, name, phone, outstanding_balance FROM customers WHERE is_active = 1 AND tenant_id = ? ORDER BY outstanding_balance DESC, name ASC");
+$cSt->execute([$tenantId]);
+$customers = $cSt->fetchAll();
+
+$pSt = $pdo->prepare("
     SELECT cp.*, c.name AS customer_name, c.phone
     FROM customer_payments cp
     JOIN customers c ON c.id = cp.customer_id
+    WHERE cp.tenant_id = ?
     ORDER BY cp.payment_date DESC, cp.id DESC
     LIMIT 100
-")->fetchAll();
+");
+$pSt->execute([$tenantId]);
+$payments = $pSt->fetchAll();
 
 $pageTitle = page_title('Customer Payments');
 include __DIR__ . '/../../includes/header.php';

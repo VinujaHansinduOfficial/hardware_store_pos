@@ -5,12 +5,20 @@ require_once __DIR__ . '/../../includes/helpers.php';
 
 use App\Core\Auth;
 use App\Core\Flash;
+use App\Core\TenantScope;
+use App\Services\AuditService;
 
 Auth::requirePermission($pdo, 'expenses.manage');
+$tenantId = TenantScope::id($pdo);
 
-if (isset($_GET['delete'])) {
-    $pdo->prepare("DELETE FROM expenses WHERE id = ?")->execute([(int)$_GET['delete']]);
-    Flash::set('info', 'Expense entry deleted.');
+if (is_post() && ($_POST['form_action'] ?? '') === 'delete_expense') {
+    $delId = (int)($_POST['id'] ?? 0);
+    $st = $pdo->prepare("DELETE FROM expenses WHERE id = ? AND tenant_id = ?");
+    $st->execute([$delId, $tenantId]);
+    if ($st->rowCount() > 0) {
+        AuditService::log($pdo, 'expense.delete', 'expense', $delId);
+        Flash::set('info', 'Expense entry deleted.');
+    }
     redirect('index.php');
 }
 
@@ -18,7 +26,7 @@ if (is_post()) {
     if (($_POST['form_action'] ?? '') === 'add_category') {
         $catName = trim($_POST['new_category'] ?? '');
         if ($catName !== '') {
-            $pdo->prepare("INSERT IGNORE INTO expense_categories (name, is_active) VALUES (?, 1)")->execute([$catName]);
+            $pdo->prepare("INSERT IGNORE INTO expense_categories (tenant_id, name, is_active) VALUES (?, ?, 1)")->execute([$tenantId, $catName]);
             Flash::set('success', "Expense category '{$catName}' added.");
         }
         redirect('index.php');
@@ -35,9 +43,9 @@ if (is_post()) {
         Flash::set('danger', 'Category, description, and a positive amount are required.');
     } else {
         $pdo->prepare("
-            INSERT INTO expenses (category_id, expense_date, amount, payment_method, reference_no, description, user_id)
-            VALUES (?, ?, ?, ?, ?, ?, ?)
-        ")->execute([$catId, $date, $amount, $method, $ref ?: null, $desc, Auth::id()]);
+            INSERT INTO expenses (tenant_id, category_id, expense_date, amount, payment_method, reference_no, description, user_id)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+        ")->execute([$tenantId, $catId, $date, $amount, $method, $ref ?: null, $desc, Auth::id()]);
         Flash::set('success', 'Expense of ' . format_money($amount) . ' recorded.');
     }
     redirect('index.php');
@@ -46,17 +54,19 @@ if (is_post()) {
 $month = $_GET['month'] ?? date('Y-m');
 if (!preg_match('/^\d{4}-\d{2}$/', $month)) $month = date('Y-m');
 
-$categories = $pdo->query("SELECT * FROM expense_categories WHERE is_active = 1 ORDER BY name ASC")->fetchAll();
+$catStmt = $pdo->prepare("SELECT * FROM expense_categories WHERE is_active = 1 AND tenant_id = ? ORDER BY name ASC");
+$catStmt->execute([$tenantId]);
+$categories = $catStmt->fetchAll();
 
 $stmt = $pdo->prepare("
     SELECT e.*, ec.name AS category_name, u.full_name AS staff_name
     FROM expenses e
     JOIN expense_categories ec ON ec.id = e.category_id
     LEFT JOIN users u ON u.id = e.user_id
-    WHERE DATE_FORMAT(e.expense_date, '%Y-%m') = ?
+    WHERE e.tenant_id = ? AND DATE_FORMAT(e.expense_date, '%Y-%m') = ?
     ORDER BY e.expense_date DESC, e.id DESC
 ");
-$stmt->execute([$month]);
+$stmt->execute([$tenantId, $month]);
 $expenses = $stmt->fetchAll();
 
 $monthTotal = array_sum(array_column($expenses, 'amount'));
@@ -223,7 +233,7 @@ include __DIR__ . '/../../includes/navbar.php';
                             <td data-label="Source"><?= e($e['payment_method']) ?></td>
                             <td data-label="Amount" class="cell-num" style="color:var(--danger);font-weight:700;"><?= format_money($e['amount']) ?></td>
                             <td style="text-align:end;">
-                                <a href="?delete=<?= (int)$e['id'] ?>" class="btn btn-sm btn-danger" onclick="return confirm('Delete this expense?')">✕</a>
+                                <?= post_action_btn('index.php', ['form_action' => 'delete_expense', 'id' => (int)$e['id']], '✕', 'btn btn-sm btn-danger', 'Delete this expense?') ?>
                             </td>
                         </tr>
                         <?php endforeach; ?>

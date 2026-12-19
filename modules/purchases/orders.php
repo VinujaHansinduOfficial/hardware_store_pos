@@ -4,19 +4,24 @@ require_once __DIR__ . '/../../config/database.php';
 require_once __DIR__ . '/../../includes/helpers.php';
 
 use App\Core\Auth;
+use App\Core\TenantScope;
 
 Auth::requirePermission($pdo, 'purchases.manage');
+$tenantId = TenantScope::id($pdo);
 
-$orders = $pdo->query("
+$oStmt = $pdo->prepare("
     SELECT po.*,
            s.name AS supplier_name,
            (SELECT COUNT(*) FROM purchase_items pi WHERE pi.purchase_id = po.id) AS line_count,
            (SELECT COUNT(*) FROM grns g WHERE g.purchase_id = po.id) AS grn_count
     FROM purchases po
     JOIN suppliers s ON s.id = po.supplier_id
+    WHERE po.tenant_id = ?
     ORDER BY po.purchase_date DESC, po.id DESC
     LIMIT 200
-")->fetchAll();
+");
+$oStmt->execute([$tenantId]);
+$orders = $oStmt->fetchAll();
 
 $totalPoVal = array_sum(array_column($orders, 'total_amount'));
 $openPos = count(array_filter($orders, fn($o) => in_array($o['status'], ['pending', 'partial'], true)));
@@ -32,6 +37,7 @@ include __DIR__ . '/../../includes/navbar.php';
         <p class="page-head__sub">Create supplier purchase orders and receive stock via Goods Received Notes</p>
     </div>
     <div class="page-head__actions">
+        <a href="price_comparison.php" class="btn btn-outline-secondary">Price Compare &amp; Reorder</a>
         <a href="grn.php" class="btn btn-outline-secondary">Receive Goods (GRN)</a>
         <a href="<?= BASE_URL ?>/modules/suppliers/payments.php" class="btn btn-outline-secondary">Supplier Payments</a>
         <a href="purchase_order.php" class="btn btn-primary">+ New Purchase Order</a>

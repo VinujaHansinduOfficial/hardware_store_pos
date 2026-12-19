@@ -5,6 +5,44 @@
 (function () {
     'use strict';
 
+    // 0. Automatic CSRF token injection for ALL POST forms & same-origin fetch() calls
+    function getCsrfToken() {
+        const meta = document.querySelector('meta[name="csrf-token"]');
+        return meta ? meta.getAttribute('content') : '';
+    }
+
+    const origFetch = window.fetch;
+    window.fetch = function (input, init = {}) {
+        const method = String((init && init.method) || 'GET').toUpperCase();
+        if (['POST', 'PUT', 'PATCH', 'DELETE'].includes(method)) {
+            const token = getCsrfToken();
+            if (token) {
+                init = Object.assign({}, init);
+                const headers = new Headers(init.headers || {});
+                if (!headers.has('X-CSRF-Token')) headers.set('X-CSRF-Token', token);
+                init.headers = headers;
+            }
+        }
+        return origFetch.call(this, input, init);
+    };
+
+    function injectFormCsrf(root = document) {
+        const token = getCsrfToken();
+        if (!token) return;
+        root.querySelectorAll('form').forEach(form => {
+            if ((form.getAttribute('method') || 'get').toLowerCase() !== 'post') return;
+            if (!form.querySelector('input[name="_csrf"]')) {
+                const inp = document.createElement('input');
+                inp.type = 'hidden';
+                inp.name = '_csrf';
+                inp.value = token;
+                form.prepend(inp);
+            }
+        });
+    }
+
+    document.addEventListener('DOMContentLoaded', () => injectFormCsrf(document));
+
     // 1. Toast notification utility (replaces jarring alert() dialogs)
     window.showToast = function (message, type = 'info', duration = 3500) {
         let stack = document.getElementById('toastStack');

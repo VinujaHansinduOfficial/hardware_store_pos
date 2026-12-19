@@ -3,3 +3,6 @@
 .env
 storage/backups/*.sql
 storage/backups/*.sql.enc
+storage/initial_admin_credentials.txt
+storage/logs/*.log
+vendor/

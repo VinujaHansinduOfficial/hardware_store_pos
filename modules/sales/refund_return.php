@@ -4,10 +4,14 @@ require_once __DIR__ . '/../../config/database.php';
 require_once __DIR__ . '/../../includes/helpers.php';
 
 use App\Core\Auth;
+use App\Core\ErrorHandler;
 use App\Core\Flash;
+use App\Core\TenantScope;
 use App\Services\ReturnService;
 
 Auth::requirePermission($pdo, 'returns.manage');
+$tenantId = TenantScope::id($pdo);
+$isManagerOrAdmin = in_array(strtolower((string)(Auth::user()['role_name'] ?? '')), ['admin', 'manager'], true);
 
 $saleId = (int)($_GET['sale_id'] ?? $_POST['sale_id'] ?? 0);
 
@@ -15,27 +19,45 @@ if (is_post() && $saleId > 0) {
     $returnQtys = $_POST['return_qty'] ?? [];
     $reason     = trim($_POST['reason'] ?? '');
     $restock    = isset($_POST['restock']);
+    $managerPin = trim((string)($_POST['manager_pin'] ?? ''));
 
     try {
-        $refunded = ReturnService::processReturn($pdo, $saleId, $returnQtys, $reason, $restock, Auth::id());
+        $refunded = ReturnService::processReturn(
+            $pdo,
+            $saleId,
+            $returnQtys,
+            $reason,
+            $restock,
+            Auth::id(),
+            $tenantId,
+            $managerPin,
+            !$isManagerOrAdmin
+        );
         Flash::set('success', 'Return processed! Refunded ' . format_money($refunded) . ($restock ? ' and restocked inventory.' : '.'));
         redirect('refund_return.php?sale_id=' . $saleId);
-    } catch (Throwable $e) {
+    } catch (RuntimeException $e) {
         Flash::set('danger', $e->getMessage());
+        redirect('refund_return.php?sale_id=' . $saleId);
+    } catch (Throwable $e) {
+        ErrorHandler::log('RETURN_ERR', $e->getMessage());
+        Flash::set('danger', 'Unable to process return. Please try again.');
         redirect('refund_return.php?sale_id=' . $saleId);
     }
 }
 
-$sale = $saleId > 0 ? ReturnService::getSaleWithReturnables($pdo, $saleId) : null;
+$sale = $saleId > 0 ? ReturnService::getSaleWithReturnables($pdo, $saleId, $tenantId) : null;
 
-$recentReturns = $pdo->query("
+$rStmt = $pdo->prepare("
     SELECT r.*, p.name AS product_name, p.sku, usr.full_name AS staff_name
     FROM returns r
     LEFT JOIN products p ON p.id = r.product_id
     LEFT JOIN users usr ON usr.id = r.user_id
+    WHERE r.tenant_id = ?
     ORDER BY r.return_date DESC, r.id DESC
     LIMIT 60
-")->fetchAll();
+");
+$rStmt->execute([$tenantId]);
+$recentReturns = $rStmt->fetchAll();
 
 $pageTitle = page_title('Returns & Refunds');
 include __DIR__ . '/../../includes/header.php';
@@ -128,6 +150,12 @@ include __DIR__ . '/../../includes/navbar.php';
                     <input id="retRestock" type="checkbox" name="restock" value="1" checked style="width:18px;height:18px;accent-color:var(--primary);">
                     <label for="retRestock" style="font-size:0.88rem;font-weight:600;margin:0;cursor:pointer;">Restock returned items back into sellable inventory</label>
                 </div>
+                <?php if (!$isManagerOrAdmin): ?>
+                <div>
+                    <label class="form-label" for="retPin">Manager Approval PIN *</label>
+                    <input id="retPin" type="password" name="manager_pin" class="form-control mono" inputmode="numeric" minlength="4" maxlength="10" required placeholder="4-6 digit Manager PIN" autocomplete="off">
+                </div>
+                <?php endif; ?>
                 <div class="span-2">
                     <button type="submit" class="btn btn-danger">Process Return &amp; Refund</button>
                 </div>
