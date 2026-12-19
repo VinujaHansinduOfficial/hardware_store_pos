@@ -36,15 +36,29 @@ function format_money($amount): string {
     return CURRENCY . ' ' . number_format((float)$amount, 2);
 }
 
-function stock_badge($qty): string {
+function format_qty($qty): string {
+    return rtrim(rtrim(number_format((float)$qty, 2, '.', ','), '0'), '.');
+}
+
+function stock_badge($qty, $reorderLevel = 5): string {
     $q = (float)$qty;
-    $formatted = rtrim(rtrim(number_format($q, 2), '0'), '.');
+    $formatted = format_qty($q);
     if ($q <= 0) {
         return '<span class="status-badge status-badge--danger">Out (' . $formatted . ')</span>';
     }
-    if ($q <= 5) {
+    if ($q <= (float)$reorderLevel) {
         return '<span class="status-badge status-badge--warning">Low (' . $formatted . ')</span>';
     }
     return '<span class="status-badge status-badge--success">' . $formatted . ' in stock</span>';
+}
+
+function render_flashes(): void {
+    if (!class_exists(\App\Core\Flash::class)) {
+        return;
+    }
+    foreach (\App\Core\Flash::getAll() as $f) {
+        $type = in_array($f['type'], ['success', 'danger', 'warning', 'info'], true) ? $f['type'] : 'info';
+        echo '<div class="alert alert-' . $type . ' auto-hide" role="status">' . e($f['message']) . '</div>';
+    }
 }
 ?>

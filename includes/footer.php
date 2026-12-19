@@ -13,7 +13,9 @@
     </div>
 </footer>
 
+<script>window.HWPOS_BASE_URL = <?= json_encode(BASE_URL) ?>;</script>
 <script src="<?= BASE_URL ?>/assets/js/app.js?v=2"></script>
+<script src="<?= BASE_URL ?>/assets/js/offline-sync.js"></script>
 <script src="<?= BASE_URL ?>/assets/js/ajax.js"></script>
 <script src="<?= BASE_URL ?>/assets/js/pos.js"></script>
 </body>

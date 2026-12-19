@@ -17,6 +17,9 @@ include __DIR__ . '/../../includes/navbar.php';
         <p class="page-head__sub">Manage wholesale vendors, contact details, and balances</p>
     </div>
     <div class="page-head__actions">
+        <a href="<?= BASE_URL ?>/modules/customers/index.php" class="btn btn-outline-secondary btn-sm">Customers</a>
+        <a href="outstanding.php" class="btn btn-outline-secondary btn-sm">Payables &amp; Aging</a>
+        <a href="payments.php" class="btn btn-outline-secondary btn-sm">Payments</a>
         <a href="add.php" class="btn btn-primary">
             <svg viewBox="0 0 20 20" fill="currentColor" aria-hidden="true"><path fill-rule="evenodd" d="M10 3a1 1 0 011 1v5h5a1 1 0 110 2h-5v5a1 1 0 11-2 0v-5H4a1 1 0 110-2h5V4a1 1 0 011-1z" clip-rule="evenodd"/></svg>
             Add Supplier
@@ -70,6 +73,7 @@ include __DIR__ . '/../../includes/navbar.php';
                     <td data-label="Status"><?= active_badge($row['is_active'] ?? 1) ?></td>
                     <td data-label="Actions">
                         <div class="module-actions">
+                            <a class="btn btn-sm btn-outline-secondary" href="history.php?id=<?= (int)$row['id'] ?>">Ledger</a>
                             <a class="btn btn-sm btn-warning" href="edit.php?id=<?= (int)$row['id'] ?>">Edit</a>
                             <a class="btn btn-sm btn-secondary" href="deactivate.php?id=<?= (int)$row['id'] ?>">Toggle</a>
                         </div>

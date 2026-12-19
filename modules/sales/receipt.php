@@ -369,13 +369,18 @@ include __DIR__ . '/../../includes/navbar.php';
                     <tr>
                         <td>
                             <div class="item-name-cell">
-                                <div class="in-name"><?= e($item['product_name']) ?></div>
+                                <div class="in-name">
+                                    <?= e($item['product_name']) ?>
+                                    <?php if (!empty($item['variant_name'])): ?>
+                                    <span class="sku-chip" style="margin-inline-start:4px;"><?= e($item['variant_name']) ?></span>
+                                    <?php endif; ?>
+                                </div>
                                 <?php if ($item['sku']): ?>
                                 <div class="in-sku"><?= e($item['sku']) ?></div>
                                 <?php endif; ?>
                             </div>
                         </td>
-                        <td><?= number_format($item['qty'], 0) ?></td>
+                        <td><?= format_qty($item['qty']) ?><?= !empty($item['unit_label']) ? ' ' . e($item['unit_label']) : '' ?></td>
                         <td><?= number_format($item['unit_price'], 2) ?></td>
                         <td><?= $item['item_discount'] > 0 ? number_format($item['item_discount'], 2) : '—' ?></td>
                         <td><strong><?= number_format($item['line_total'], 2) ?></strong></td>
@@ -409,6 +414,16 @@ include __DIR__ . '/../../includes/navbar.php';
                     <span class="rt-label">Grand Total</span>
                     <span class="rt-value"><?= CURRENCY ?> <?= number_format($sale['net_amount'], 2) ?></span>
                 </div>
+                <?php if (!empty($sale['amount_tendered'])): ?>
+                <div class="rt-row">
+                    <span class="rt-label">Cash Tendered</span>
+                    <span class="rt-value"><?= CURRENCY ?> <?= number_format($sale['amount_tendered'], 2) ?></span>
+                </div>
+                <div class="rt-row">
+                    <span class="rt-label">Change Due</span>
+                    <span class="rt-value"><?= CURRENCY ?> <?= number_format($sale['change_due'] ?? 0, 2) ?></span>
+                </div>
+                <?php endif; ?>
             </div>
 
         </div><!-- /receipt-body -->
@@ -489,6 +504,24 @@ include __DIR__ . '/../../includes/navbar.php';
                     <span class="ab-text">
                         <span class="ab-title">New Sale</span>
                         <span class="ab-sub">Start a fresh order</span>
+                    </span>
+                </a>
+
+                <!-- Schedule Delivery -->
+                <a href="<?= BASE_URL ?>/modules/deliveries/index.php?sale_id=<?= $sale_id ?>" class="action-btn">
+                    <span class="ab-icon">🚚</span>
+                    <span class="ab-text">
+                        <span class="ab-title">Schedule Delivery</span>
+                        <span class="ab-sub">Dispatch lorry &amp; print delivery note</span>
+                    </span>
+                </a>
+
+                <!-- Process Return -->
+                <a href="refund_return.php?sale_id=<?= $sale_id ?>" class="action-btn">
+                    <span class="ab-icon">↩️</span>
+                    <span class="ab-text">
+                        <span class="ab-title">Return / Refund Items</span>
+                        <span class="ab-sub">Restock items &amp; record refund</span>
                     </span>
                 </a>
 

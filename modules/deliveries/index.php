@@ -1,0 +1,190 @@
+<?php
+require_once __DIR__ . '/../../config/config.php';
+require_once __DIR__ . '/../../config/database.php';
+require_once __DIR__ . '/../../includes/helpers.php';
+
+use App\Core\Auth;
+use App\Core\Flash;
+use App\Services\DeliveryService;
+
+Auth::requirePermission($pdo, 'deliveries.manage');
+
+if (isset($_GET['set_status'], $_GET['id'])) {
+    try {
+        DeliveryService::updateStatus($pdo, (int)$_GET['id'], $_GET['set_status']);
+        Flash::set('success', 'Delivery status updated to ' . ucfirst(str_replace('_', ' ', $_GET['set_status'])) . '.');
+    } catch (Throwable $e) {
+        Flash::set('danger', $e->getMessage());
+    }
+    redirect('index.php');
+}
+
+if (is_post()) {
+    try {
+        $did = DeliveryService::create($pdo, $_POST, Auth::id());
+        Flash::set('success', 'Delivery scheduled successfully.');
+        redirect('note.php?id=' . $did);
+    } catch (Throwable $e) {
+        Flash::set('danger', $e->getMessage());
+    }
+}
+
+// Optional prefill from Receipt (?sale_id=...)
+$prefillSale = null;
+$prefillSaleId = (int)($_GET['sale_id'] ?? 0);
+if ($prefillSaleId > 0) {
+    $st = $pdo->prepare("
+        SELECT s.id, s.customer_id, c.name AS customer_name, c.phone AS customer_phone, c.address AS customer_address
+        FROM sales s LEFT JOIN customers c ON c.id = s.customer_id
+        WHERE s.id = ?
+    ");
+    $st->execute([$prefillSaleId]);
+    $prefillSale = $st->fetch();
+}
+
+$statusFilter = $_GET['status'] ?? '';
+$where = '1=1';
+$params = [];
+if (in_array($statusFilter, ['pending', 'dispatched', 'in_transit', 'delivered', 'cancelled'], true)) {
+    $where = 'd.status = ?';
+    $params[] = $statusFilter;
+}
+
+$stmt = $pdo->prepare("SELECT d.* FROM deliveries d WHERE {$where} ORDER BY FIELD(d.status,'pending','dispatched','in_transit','delivered','cancelled'), d.scheduled_date ASC, d.id DESC LIMIT 150");
+$stmt->execute($params);
+$deliveries = $stmt->fetchAll();
+
+$pendingCnt   = count(array_filter($deliveries, fn($d) => $d['status'] === 'pending'));
+$inTransitCnt = count(array_filter($deliveries, fn($d) => in_array($d['status'], ['dispatched', 'in_transit'], true)));
+$deliveredCnt = count(array_filter($deliveries, fn($d) => $d['status'] === 'delivered'));
+
+$pageTitle = page_title('Delivery Management');
+include __DIR__ . '/../../includes/header.php';
+include __DIR__ . '/../../includes/navbar.php';
+?>
+
+<div class="page-head">
+    <div>
+        <h1 class="page-head__title">Delivery &amp; Site Dispatch</h1>
+        <p class="page-head__sub">Schedule lorry/van deliveries for cement, timber, and site orders with printable delivery notes</p>
+    </div>
+</div>
+
+<section class="kpi-grid">
+    <div class="kpi-card kpi-card--warning"><div><div class="kpi-card__label">Pending Dispatch</div><div class="kpi-card__value"><?= $pendingCnt ?></div><div class="kpi-card__meta">Ready to load</div></div></div>
+    <div class="kpi-card kpi-card--info"><div><div class="kpi-card__label">Dispatched / In Transit</div><div class="kpi-card__value"><?= $inTransitCnt ?></div><div class="kpi-card__meta">On the road</div></div></div>
+    <div class="kpi-card kpi-card--success"><div><div class="kpi-card__label">Delivered</div><div class="kpi-card__value" style="color:var(--success);"><?= $deliveredCnt ?></div><div class="kpi-card__meta">Completed drops</div></div></div>
+</section>
+
+<div style="display:grid;grid-template-columns:360px minmax(0,1fr);gap:18px;align-items:start;">
+    <section class="card">
+        <div class="card-header"><h2 class="card-header__title">Schedule Delivery</h2></div>
+        <div class="card-body">
+            <form method="post">
+                <input type="hidden" name="customer_id" value="<?= (int)($prefillSale['customer_id'] ?? 0) ?>">
+                <div class="mb-3">
+                    <label class="form-label" for="dlSale">Linked Sale # (Optional)</label>
+                    <input id="dlSale" type="number" name="sale_id" class="form-control mono" value="<?= $prefillSaleId ?: '' ?>" placeholder="e.g. 15">
+                </div>
+                <div class="mb-3">
+                    <label class="form-label" for="dlName">Recipient / Site Contact *</label>
+                    <input id="dlName" type="text" name="customer_name" class="form-control" value="<?= e($prefillSale['customer_name'] ?? '') ?>" required>
+                </div>
+                <div class="mb-3">
+                    <label class="form-label" for="dlPhone">Contact Phone</label>
+                    <input id="dlPhone" type="tel" name="customer_phone" class="form-control mono" value="<?= e($prefillSale['customer_phone'] ?? '') ?>">
+                </div>
+                <div class="mb-3">
+                    <label class="form-label" for="dlAddr">Site / Delivery Address *</label>
+                    <textarea id="dlAddr" name="delivery_address" rows="2" class="form-control" required><?= e($prefillSale['customer_address'] ?? '') ?></textarea>
+                </div>
+                <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px;" class="mb-3">
+                    <div>
+                        <label class="form-label" for="dlDriver">Driver Name</label>
+                        <input id="dlDriver" type="text" name="driver_name" class="form-control" placeholder="Driver">
+                    </div>
+                    <div>
+                        <label class="form-label" for="dlVeh">Vehicle #</label>
+                        <input id="dlVeh" type="text" name="vehicle_no" class="form-control mono" placeholder="WP-LD-4021">
+                    </div>
+                </div>
+                <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px;" class="mb-3">
+                    <div>
+                        <label class="form-label" for="dlDate">Delivery Date *</label>
+                        <input id="dlDate" type="date" name="scheduled_date" class="form-control" value="<?= date('Y-m-d') ?>" required>
+                    </div>
+                    <div>
+                        <label class="form-label" for="dlFee">Transport Fee</label>
+                        <input id="dlFee" type="number" name="delivery_fee" class="form-control mono" min="0" step="0.01" value="0.00">
+                    </div>
+                </div>
+                <div class="mb-3">
+                    <label class="form-label" for="dlNotes">Unloading / Gate Notes</label>
+                    <input id="dlNotes" type="text" name="notes" class="form-control" placeholder="Call site engineer 15 mins prior">
+                </div>
+                <button type="submit" class="btn btn-primary" style="width:100%;">Create Delivery Order</button>
+            </form>
+        </div>
+    </section>
+
+    <section class="card">
+        <div class="card-header">
+            <h2 class="card-header__title">Dispatch Queue</h2>
+            <div style="display:flex;gap:5px;flex-wrap:wrap;">
+                <?php foreach (['' => 'All', 'pending' => 'Pending', 'dispatched' => 'Dispatched', 'delivered' => 'Delivered'] as $k => $lbl): ?>
+                <a href="index.php<?= $k ? '?status=' . $k : '' ?>" class="btn btn-sm <?= $statusFilter === $k ? 'btn-dark' : 'btn-outline-secondary' ?>"><?= $lbl ?></a>
+                <?php endforeach; ?>
+            </div>
+        </div>
+        <?php if (empty($deliveries)): ?>
+        <div class="empty-state">
+            <div class="empty-state__title">No deliveries scheduled</div>
+            <div class="empty-state__desc">Schedule hardware deliveries directly from a Receipt or using the form on the left.</div>
+        </div>
+        <?php else: ?>
+        <div class="table-responsive" tabindex="0" role="region" aria-label="Deliveries table">
+            <table class="table table-stack">
+                <thead>
+                    <tr><th>Delivery #</th><th>Recipient &amp; Site</th><th>Driver / Vehicle</th><th>Status</th><th>Actions</th></tr>
+                </thead>
+                <tbody>
+                    <?php foreach ($deliveries as $d):
+                        $st = $d['status'];
+                        $cls = $st === 'delivered' ? 'status-badge--success'
+                             : ($st === 'cancelled' ? 'status-badge--danger'
+                             : ($st === 'pending' ? 'status-badge--warning' : 'status-badge--info'));
+                    ?>
+                    <tr>
+                        <td data-label="Delivery #">
+                            <div class="mono cell-primary" style="color:var(--primary);"><?= e($d['delivery_number']) ?></div>
+                            <div class="cell-sub mono"><?= date('d M Y', strtotime($d['scheduled_date'])) ?><?= $d['sale_id'] ? ' · Sale #' . (int)$d['sale_id'] : '' ?></div>
+                        </td>
+                        <td data-label="Recipient">
+                            <div class="cell-primary"><?= e($d['customer_name']) ?></div>
+                            <div class="cell-sub"><?= e($d['delivery_address']) ?></div>
+                        </td>
+                        <td data-label="Driver">
+                            <div><?= e($d['driver_name'] ?: 'Unassigned') ?></div>
+                            <?php if ($d['vehicle_no']): ?><div class="cell-sub mono"><?= e($d['vehicle_no']) ?></div><?php endif; ?>
+                        </td>
+                        <td data-label="Status"><span class="status-badge <?= $cls ?>"><?= ucfirst(str_replace('_', ' ', e($st))) ?></span></td>
+                        <td data-label="Actions">
+                            <div class="module-actions">
+                                <a href="note.php?id=<?= (int)$d['id'] ?>" class="btn btn-sm btn-outline-secondary">Note</a>
+                                <?php if ($st === 'pending'): ?>
+                                <a href="?id=<?= (int)$d['id'] ?>&set_status=dispatched" class="btn btn-sm btn-primary">Dispatch</a>
+                                <?php elseif ($st === 'dispatched' || $st === 'in_transit'): ?>
+                                <a href="?id=<?= (int)$d['id'] ?>&set_status=delivered" class="btn btn-sm btn-success">Delivered</a>
+                                <?php endif; ?>
+                            </div>
+                        </td>
+                    </tr>
+                    <?php endforeach; ?>
+                </tbody>
+            </table>
+        </div>
+        <?php endif; ?>
+    </section>
+</div>
+
+<?php include __DIR__ . '/../../includes/footer.php'; ?>

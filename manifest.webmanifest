@@ -1,0 +1,9 @@
+{
+  "name": "Hardware Store POS",
+  "short_name": "HardwarePOS",
+  "description": "Offline-capable Hardware Store POS & Business Owner Dashboard",
+  "start_url": "./modules/mobile/owner_dashboard.php",
+  "display": "standalone",
+  "background_color": "#14171f",
+  "theme_color": "#d96b06"
+}

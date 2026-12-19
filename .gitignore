@@ -1,0 +1,5 @@
+
+# Production secrets & automated database backups
+.env
+storage/backups/*.sql
+storage/backups/*.sql.enc
